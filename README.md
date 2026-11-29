@@ -12,7 +12,7 @@ Aplicación de preview para consultar el estado de los modelos y datos, y genera
 
 ## 🎯 Objetivo
 
-El objetivo general del proyecto es desarrollar y desplegar un sistema que prediga la demanda eléctrica horaria de España peninsular para las próximas 24 horas. Como objetivo secundario, el sistema también buscará predecir el precio horario del mercado diario. Finalmente, las predicciones se expondrán mediante una API REST y un dashboard interactivo.
+El objetivo general del proyecto es desarrollar un sistema que prediga la demanda eléctrica horaria de España peninsular para las próximas horas (horizontes de 6, 12, 24 o 48 h). Como objetivo secundario, el sistema también buscará predecir el precio horario del mercado diario. Finalmente, las predicciones se expondrán mediante una API REST y un dashboard interactivo.
 
 ## 👥 Miembros del equipo
 
@@ -25,25 +25,31 @@ El objetivo general del proyecto es desarrollar y desplegar un sistema que predi
 
 ## 📂 Organización del repositorio
 
-El repositorio, llamado `prediccion-electricidad`, seguirá la siguiente estructura de carpetas y archivos base recomendada:
+El repositorio, llamado `prediccion-electricidad`, tiene esta estructura:
 
 ```text
 📦 prediccion-electricidad
- ┣ 📂 docs/                 # Documentación (NF1, cronograma, memoria, diagramas)
- ┣ 📂 src/                  # Código fuente principal
- ┃ ┣ 📂 ingestion/          # Conectores REData, ESIOS, Open-Meteo
- ┃ ┣ 📂 features/           # Ingeniería de características
- ┃ ┣ 📂 models/             # Modelos de Machine Learning
- ┃ ┣ 📂 api/                # FastAPI
- ┃ ┗ 📂 dashboard/          # Interfaz de usuario (Streamlit)
- ┣ 📂 data/                 # Histórico de datos (raw y processed) - No se versionará
- ┣ 📂 notebooks/            # Análisis Exploratorio de Datos (EDA) y experimentos
- ┣ 📂 tests/                # Directorio destinado a las pruebas del sistema
- ┣ 📂 .github/workflows/    # Configuración para la integración continua (CI)
- ┣ 📜 README.md             # Este archivo principal de descripción del proyecto
- ┣ 📜 .gitignore            # Archivo para omitir subida de datos pesados/secretos
- ┣ 📜 docker-compose.yml    # Archivo base para levantar el entorno (API y dashboard)
- ┗ 📜 .env.example          # Plantilla para variables de entorno y claves privadas
+ ┣ 📂 .github/workflows/    # Integración continua (CI): flake8 y tests
+ ┣ 📂 blender/              # Scripts para regenerar la ciudad 3D del Resumen (opcional)
+ ┣ 📂 data/
+ ┃ ┣ 📂 raw/                # Parquet de 2024 (REData y Open-Meteo), solo lectura
+ ┃ ┗ 📂 cache/              # Caché en ejecución (no se versiona)
+ ┣ 📂 docs/                 # Documentación de las fases (PDF)
+ ┣ 📂 models/               # Modelos versionados: demanda y precio (.joblib)
+ ┣ 📂 notebooks/            # EDA de demanda y entrenamiento del modelo de precio
+ ┣ 📂 src/
+ ┃ ┣ 📂 api/                # FastAPI (módulos descritos más abajo) y sus tests
+ ┃ ┣ 📂 dashboard/          # Streamlit: app.py, views/, components/, services/, static/ y tests
+ ┃ ┣ 📂 features/           # eda.py: funciones del análisis exploratorio
+ ┃ ┣ 📂 ingestion/          # Scripts de descarga: REData, Open-Meteo y ESIOS
+ ┃ ┗ 📂 models/             # Scripts de reentrenamiento y sus tests
+ ┣ 📂 tests/                # Prueba mínima para pytest
+ ┣ 📜 docker-compose.yml    # Levanta la API y el dashboard
+ ┣ 📜 load_to_db.py         # Carga los Parquet en Supabase (opcional)
+ ┣ 📜 schema_bbdd.sql       # Esquema de la base de datos
+ ┣ 📜 requirements-ingesta.txt  # Dependencias de ingesta y carga a la base de datos
+ ┣ 📜 .gitignore            # Omite datos pesados, cachés y secretos
+ ┗ 📜 .env.example          # Plantilla de variables de entorno y claves privadas
 ```
 
 ---
@@ -52,9 +58,9 @@ El repositorio, llamado `prediccion-electricidad`, seguirá la siguiente estruct
 
 *   **Demanda reciente peninsular:** endpoint `GET /es/datos/demanda/evolucion`, con `time_trunc=hour`, `geo_trunc=electric_system`, `geo_limit=peninsular` y `geo_ids=8741`. El widget demanda-tiempo-real devuelve datos nacionales y falla con HTTP 502 al aplicarle el filtro peninsular en esta consulta; no se usa esa serie nacional para el modelo peninsular. `evolucion` devuelve el indicador horario regional Demanda; no requiere token. El servicio conserva en caché el instante UTC y el *last-update* que informa REData.
 *   **Curvas recientes oficiales:** ESIOS `/indicators/1293` (demanda real peninsular) y `/indicators/544` (demanda prevista peninsular), conservando los instantes recibidos y midiendo la resolución desde ellos. Requieren `ESIOS_API_TOKEN` personal. El endpoint interno `/curves` informa el estado y error de cada curva y persiste una caché separada; nunca interpola ni presenta puntos ausentes como observados.
-*   **Histórico:** `data/raw/redata_demanda_2024.parquet` y `data/raw/openmeteo_madrid_2024.parquet` permanecen intactos. La página Demanda y el análisis histórico usan el archivo de 2024 y muestran su cobertura; nunca se usan para afirmar que la demanda es actual.
+*   **Histórico:** `data/raw/redata_demanda_2024.parquet` y `data/raw/openmeteo_madrid_2024.parquet` permanecen intactos. La vista Datos muestra su cobertura y la evaluación retrospectiva (`/evaluation`) los usa; nunca se emplean para afirmar que la demanda es actual.
 *   **Meteorología interna del modelo:** temperatura horaria a 2 m de Madrid desde Open-Meteo Forecast API. El servicio no comercial no requiere clave; requiere atribución CC BY 4.0. Es una variable de entrada del modelo, no una sección pública del dashboard.
-*   **Previsión:** `models/modelo_demanda_v01.joblib`, sin reentrenar ni cambiar el contrato. El artefacto es `RandomForestRegressor` y espera, en este orden: `hora`, `dia_semana`, `mes`, `temperature_2m`, `demanda_lag_1`, `demanda_lag_24`, `demanda_lag_168` y `media_24h`. La preparación conserva las definiciones del notebook (desplazamientos 23/167 y media móvil de 24 filas). La API predice recursivamente hasta 48 horas.
+*   **Previsión:** `models/modelo_demanda_v01.joblib` (puede repetirse el entrenamiento con `src/models/entrenar_demanda.py`; ver «Ingesta y reentrenamiento»). El artefacto es `RandomForestRegressor` y espera, en este orden: `hora`, `dia_semana`, `mes`, `temperature_2m`, `demanda_lag_1`, `demanda_lag_24`, `demanda_lag_168` y `media_24h`. La preparación conserva las definiciones del notebook (desplazamientos 23/167 y media móvil de 24 filas). La API predice recursivamente hasta 48 horas.
 
 > **Comportamiento de REData:** Consulta una ventana de 14 días, tiene timeouts y un reintento acotado que conserva el código HTTP y el detalle final. Se persiste la última respuesta válida en `data/cache/redata_demanda_live.parquet`, separada del Parquet original de 2024. El estado distingue la conexión, la última observación, su antigüedad, la última consulta y el *last-update* de REData. 
 > 
@@ -66,11 +72,11 @@ El repositorio, llamado `prediccion-electricidad`, seguirá la siguiente estruct
 
 *   **Resumen:** Última demanda real disponible y resumen/gráfica de su previsión horaria cuando el modelo y sus entradas están listos.
 *   **Modelo:** Predicción de consumo con el artefacto existente, selector de 6, 12, 24 o 48 horas, resumen, gráficas y tabla horaria. Las simulaciones con datos antiguos requieren confirmación explícita.
-*   **Precios:** Predicción automática de 24 horas con `models/modelo_precio_v01.joblib`; permite seleccionar 6, 12, 24 o 48 horas y muestra resumen, gráfica y tabla en €/MWh. El modelo usa `hora`, `dia_semana`, `mes` y `dia_mes`; no utiliza demanda, meteorología, histórico de precios ni conexión a ESIOS.
+*   **Precios:** Estimación bajo demanda con `models/modelo_precio_v01.joblib`: se elige 6, 12, 24 o 48 horas y se pulsa «Generar previsión». La API devuelve €/MWh y la página muestra resumen, gráfica y tabla en €/kWh, con franjas valle/llano/punta. El modelo usa `hora`, `dia_semana`, `mes` y `dia_mes`; no utiliza demanda, meteorología, histórico de precios ni conexión a ESIOS.
 *   El notebook de precios no documenta la zona horaria del índice de entrenamiento: las fechas futuras usan `Europe/Madrid` como supuesto explícito, por lo que la compatibilidad temporal exacta no está validada.
 *   **Datos y Estado del sistema:** Cobertura de los datos cargados, disponibilidad de la API, fuentes y estado independiente de los modelos de consumo y precios.
 
-> **Interfaz de Usuario (UI):** Las curvas temporales permiten desplazamiento y zoom, tooltips unificados y botón «Restablecer vista». El histórico ofrece intervalos de 24/48 horas, 3/7 días y periodos más largos. Las horas se almacenan y comparan en UTC; la interfaz las presenta en Europe/Madrid, incluyendo la zona en el tooltip y las horas de cambio estacional.
+> **Interfaz de Usuario (UI):** Las curvas temporales permiten desplazamiento y zoom, tooltips unificados y botón «Restablecer vista». Las horas se almacenan y comparan en UTC; la interfaz las presenta en Europe/Madrid, incluyendo la zona en el tooltip y las horas de cambio estacional.
 
 ---
 
@@ -176,7 +182,11 @@ Para ejecutar las pruebas del proyecto:
 ```bash
 python -m unittest discover -s src/api/tests
 python -m unittest discover -s src/dashboard/tests
+python -m unittest discover -s src/models/tests
+python -m pytest tests/
 ```
+
+La integración continua (`.github/workflows/ci.yml`) ejecuta estas cuatro series de tests y `flake8` en cada push y pull request.
 
 Comprobación de estilo de código:
 ```bash
@@ -188,5 +198,24 @@ Validación de Docker:
 docker compose config --quiet
 docker compose up --build
 ```
+
+---
+
+## 🔁 Ingesta y reentrenamiento
+
+Son pasos manuales y opcionales: el repositorio ya incluye los Parquet de 2024 y los modelos versionados. Se ejecutan desde la raíz del repositorio.
+
+```bash
+python -m pip install -r requirements-ingesta.txt
+python src/ingestion/descargar_redata.py       # demanda (REData, sin token)
+python src/ingestion/descargar_openmeteo.py    # temperatura (Open-Meteo)
+python src/ingestion/descargar_esios.py        # precio PVPC (requiere ESIOS_API_TOKEN en .env)
+python src/models/entrenar_demanda.py          # reentrena la demanda
+python src/models/entrenar_precio.py           # reentrena el precio
+```
+
+Por defecto los modelos se guardan en `models/reentrenado/` y no sustituyen a los versionados; para sustituirlos se indica `--salida models/<nombre>.joblib`. El reentrenamiento del precio necesita datos de ESIOS: o bien el Parquet de precios, o `--descargar` con el token personal.
+
+---
 
 *Nota:* Las pruebas de API que utilizan el artefacto requieren el modelo local. La validación de la conexión real requiere conectividad a Internet; REData no requiere credenciales. Si la fuente no está disponible, el dashboard muestra HTTP/error y la fecha de caché más reciente sin presentar 2024 como actual.

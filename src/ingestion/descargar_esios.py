@@ -7,7 +7,7 @@ La API de ESIOS limita las peticiones a bloques de unas 3 semanas,
 así que se descarga por tramos y se van concatenando.
 
 Uso (desde la raíz del repositorio, con las dependencias de
-requirements-ingesta.txt instaladas y ESIOS_TOKEN en el .env):
+requirements-ingesta.txt instaladas y ESIOS_API_TOKEN en el .env):
     python src/ingestion/descargar_esios.py
 
 El resultado se guarda en data/raw/esios_precio_2023_2025.parquet.
@@ -25,7 +25,7 @@ load_dotenv()
 
 RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
 
-ESIOS_TOKEN = os.getenv("ESIOS_TOKEN")
+ESIOS_TOKEN = os.getenv("ESIOS_API_TOKEN") or os.getenv("ESIOS_TOKEN")
 INDICATOR_ID = 600  # Precio mercado SPOT Diario
 GEO_ID_ESPANA = 3
 
@@ -61,7 +61,7 @@ def descargar_tramo(fecha_inicio, fecha_fin):
 
 def main():
     if not ESIOS_TOKEN:
-        raise RuntimeError("Falta ESIOS_TOKEN en el .env")
+        raise RuntimeError("Falta ESIOS_API_TOKEN (o ESIOS_TOKEN) en el .env")
 
     todos_los_datos = []
     fecha_inicio = datetime(AÑO_INICIO, 1, 1)
