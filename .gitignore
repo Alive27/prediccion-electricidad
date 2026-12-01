@@ -3,11 +3,11 @@
 .env.local
 *.env
 
-# Datos (no se versionan, según el documento de viabilidad)
-data/raw/*
-data/processed/*
-data/cache/*
-!data/.gitkeep
+# Datos del proyecto
+!data/raw/
+!data/raw/**
+!data/processed/
+!data/processed/**
 
 # Python
 __pycache__/
