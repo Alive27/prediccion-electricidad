@@ -1,4 +1,9 @@
-"""Electricity price: PVPC history (ESIOS indicator 1001) and the calendar price model."""
+"""Electricity price: PVPC history (ESIOS indicator 1001) and the price model.
+
+The model predicts the next hour from the latest prices (previous hour, same hour one day and
+one week earlier, 24-hour mean) plus calendar and tariff period. Longer horizons chain
+predictions, starting right after the last hour ESIOS has published.
+"""
 
 import json
 import logging
@@ -10,7 +15,7 @@ import requests
 
 from common import LOCAL_ZONE, DataUnavailable, ModelUnavailable
 from esios import ESIOS_URL, esios_headers
-from features import price_features
+from features import HISTORY_HOURS, price_features
 
 
 LOGGER = logging.getLogger(__name__)
@@ -19,6 +24,8 @@ PENINSULA_GEO_ID = 8741
 HISTORY_DAYS = (1, 2, 3, 7)
 HORIZONS = (6, 12, 24, 48)
 STALE_AFTER = pd.Timedelta(hours=26)
+# Enough published hours for the 168-hour lag, with margin for a late publication.
+MODEL_HISTORY = pd.Timedelta(days=9)
 PRICE_COLUMNS = ["timestamp_utc", "price_eur_mwh"]
 
 
@@ -107,16 +114,27 @@ class PriceService:
         }
 
     def predict(self, horizon: int) -> dict:
-        """Model estimate for the next `horizon` local hours; never presented as observed PVPC."""
+        """Model estimate for the `horizon` hours after the last published PVPC hour.
+
+        Never presented as observed PVPC: hours ESIOS has already published are not predicted.
+        """
         if self.model is None:
             raise ModelUnavailable(self.model_info.get("error", "Modelo de precios no disponible."))
         if horizon not in HORIZONS:
             raise ValueError("El horizonte debe ser 6, 12, 24 o 48 horas.")
-        now_local = pd.Timestamp.now(tz=LOCAL_ZONE).floor("h")
-        stamps = pd.date_range(now_local + pd.Timedelta(hours=1), periods=horizon, freq="h")
+        observed, origin = self._model_history()
+        prices = list(observed)
+        stamps = pd.date_range(origin + pd.Timedelta(hours=1), periods=horizon, freq="h")
+        values = []
         try:
-            values = np.asarray(self.model.predict(price_features(stamps)),
-                                dtype="float64").reshape(-1)
+            for stamp in stamps:
+                row = price_features(pd.Series(prices[-HISTORY_HOURS:]),
+                                     stamp.tz_convert(LOCAL_ZONE))
+                value = float(np.asarray(self.model.predict(row), dtype="float64").reshape(-1)[0])
+                values.append(value)
+                prices.append(value)
+        except DataUnavailable:
+            raise
         except Exception as exc:
             raise ModelUnavailable(f"Error de inferencia ({type(exc).__name__}).") from exc
         if len(values) != horizon or not np.isfinite(values).all():
@@ -125,10 +143,41 @@ class PriceService:
                 "model": self.model_info, "unit": "€/MWh", "frequency": "1h",
                 "horizon_hours": horizon,
                 "generated_at_utc": pd.Timestamp.now(tz="UTC").isoformat(),
+                "last_observed_utc": origin.isoformat(),
+                "last_observed_eur_mwh": float(observed.iloc[-1]),
                 "timezone": LOCAL_ZONE,
-                "records": [{"timestamp_utc": stamp.tz_convert("UTC").isoformat(),
-                             "timestamp_local": stamp.isoformat(), "price_eur_mwh": float(value)}
+                "records": [{"timestamp_utc": stamp.isoformat(),
+                             "timestamp_local": stamp.tz_convert(LOCAL_ZONE).isoformat(),
+                             "price_eur_mwh": value}
                             for stamp, value in zip(stamps, values)]}
+
+    def _model_history(self) -> tuple[pd.Series, pd.Timestamp]:
+        """The 168 consecutive published hours (€/MWh) that end at the newest one."""
+        if not self.token:
+            raise DataUnavailable("Falta ESIOS_API_TOKEN: el modelo necesita los precios PVPC "
+                                  "publicados de la última semana.")
+        now = pd.Timestamp.now(tz="UTC")
+        try:
+            # End two days ahead: ESIOS publishes the next day's PVPC around 20:30.
+            frame = self._fetch(now - MODEL_HISTORY, now + pd.Timedelta(days=2))
+        except (requests.RequestException, ValueError, KeyError, TypeError,
+                DataUnavailable) as exc:
+            LOGGER.warning("PVPC ESIOS no disponible para el modelo (%s).", type(exc).__name__)
+            frame = self._cached()
+        if frame.empty:
+            raise DataUnavailable("No hay precios PVPC recientes de ESIOS para el modelo.")
+        series = frame.set_index("timestamp_utc").price_eur_mwh
+        series = series.loc[~series.index.duplicated(keep="last")].sort_index()
+        # Hourly UTC steps: the same row shifts the training used, across DST changes too.
+        series = series.resample("h").mean()
+        origin = series.dropna().index.max()
+        if now - origin > STALE_AFTER:
+            raise DataUnavailable("Los precios PVPC disponibles están desactualizados "
+                                  f"(último dato {origin.isoformat()}).")
+        window = series.loc[:origin].iloc[-HISTORY_HOURS:]
+        if len(window) < HISTORY_HOURS or window.isna().any():
+            raise DataUnavailable("Faltan horas en la última semana de precios PVPC.")
+        return window, origin
 
     def _fetch(self, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
         response = requests.get(

@@ -1,8 +1,10 @@
-"""Demand service: observed demand (REData), temperature (Open-Meteo), readiness checks
-and the recursive hourly forecast of the trained model.
+"""Demand service: observed demand (REData, ESIOS as backup), temperature (Open-Meteo),
+readiness checks and the recursive hourly forecast of the trained model.
 
 Source data is cached in memory for five minutes. Every response states where its data
-comes from, and missing inputs are reported instead of being filled in or interpolated.
+comes from. REData is the main source; when it is late, the hours it has not published yet
+are taken from the ESIOS real-demand curve, scaled to REData by hour of day. If the latest
+observation is still behind the current hour, the model bridges the gap (MAX_BRIDGE_HOURS).
 """
 
 from datetime import datetime, timedelta
@@ -32,6 +34,9 @@ SOURCE_CACHE_TTL = timedelta(minutes=5)
 EVALUATION_CACHE_TTL = timedelta(hours=1)
 FORECAST_WEATHER_HOURS = 48
 WEATHER_KEEP_DAYS = 10
+# An ESIOS hour needs at least 10 of its 12 five-minute points to count as complete.
+ESIOS_POINTS_PER_HOUR = 10
+CALIBRATION_MIN_HOURS = 48
 
 
 def _is_recent(timestamp, ttl: timedelta) -> bool:
@@ -49,11 +54,15 @@ def _hourly_temperatures(payload, source: str) -> pd.DataFrame:
 
 
 class DemandService:
-    def __init__(self, model, model_info, data_dir: Path, freshness_hours: int = 6):
+    def __init__(self, model, model_info, data_dir: Path, freshness_hours: int = 6,
+                 max_bridge_hours: int = 48):
         self.model = model
         self.model_info = model_info
         self.data_dir = data_dir
+        # Data older than freshness_hours only triggers a notice; beyond max_bridge_hours a
+        # current forecast is no longer offered (only the historical simulation).
         self.freshness_hours = freshness_hours
+        self.max_bridge_hours = max_bridge_hours
         self.session = http_session()
         self.esios = EsiosCurves(
             self.session, Path(os.getenv("ESIOS_CACHE_DIR", str(data_dir.parent / "cache"))),
@@ -76,6 +85,8 @@ class DemandService:
 
         self._demand_cache = None
         self._demand_cached_at = None
+        self._redata_cache = None
+        self.esios_fill = None
         self._weather_cache = None
         self._weather_cached_at = None
         self._evaluation = None
@@ -98,8 +109,13 @@ class DemandService:
         return self.esios.curves(hours)
 
     def observed_demand(self) -> pd.DataFrame:
-        """Clean demand observations up to now."""
+        """Clean demand observations up to now (REData, completed with ESIOS if late)."""
         return clean_demand(self.demand_data(), datetime.now(UTC))
+
+    def redata_demand(self) -> pd.DataFrame:
+        """Only what REData and the local history publish: the reference for model tracking."""
+        self.demand_data()
+        return clean_demand(self._redata_cache, datetime.now(UTC))
 
     def demand_data(self) -> pd.DataFrame:
         """Local 2024 history plus recent REData observations (falls back to the cache)."""
@@ -134,9 +150,52 @@ class DemandService:
             result = clean_demand(pd.concat([local, previous, live], ignore_index=True),
                                   checked_at)
             self._persist_live_cache(result)
-        self._demand_cache = result
+        self._redata_cache = result
+        self._demand_cache = self._complete_with_esios(result, checked_at)
         self._demand_cached_at = checked_at
-        return result.copy()
+        return self._demand_cache.copy()
+
+    def _complete_with_esios(self, redata: pd.DataFrame, checked_at) -> pd.DataFrame:
+        """Append the complete hours REData has not published yet, from ESIOS indicator 1293.
+
+        ESIOS counts more demand than REData around midday (up to ~12 %), so each ESIOS hour
+        is divided by the median ESIOS/REData ratio of its local hour over the hours both
+        sources share. Without 48 shared hours nothing is appended.
+        """
+        self.esios_fill = None
+        if redata.empty:
+            return redata
+        try:
+            records = pd.DataFrame(
+                self.esios_curves(HISTORY_HOURS)["curves"]["real"].get("records", []))
+        except Exception as error:
+            LOGGER.warning("No se pudo leer la demanda real de ESIOS (%s).", type(error).__name__)
+            return redata
+        if records.empty:
+            return redata
+        points = records.assign(
+            timestamp_utc=pd.to_datetime(records.timestamp_utc, utc=True),
+            demand_mw=pd.to_numeric(records.demand_mw, errors="coerce"),
+        ).dropna().set_index("timestamp_utc").demand_mw
+        grouped = points.resample("h", label="left", closed="left")
+        hourly = grouped.mean()[grouped.count() >= ESIOS_POINTS_PER_HOUR]
+        shared = pd.concat([redata.set_index("timestamp_utc").value, hourly], axis=1,
+                           keys=["redata", "esios"], join="inner").dropna()
+        missing = hourly[hourly.index > redata.timestamp_utc.max()]
+        if missing.empty or len(shared) < CALIBRATION_MIN_HOURS:
+            return redata
+        ratio = shared.esios / shared.redata
+        by_hour = ratio.groupby(shared.index.tz_convert(LOCAL_ZONE).hour).median()
+        factors = missing.index.tz_convert(LOCAL_ZONE).hour.map(by_hour).fillna(ratio.median())
+        filled = pd.DataFrame({"timestamp_utc": missing.index,
+                               "value": missing.to_numpy() / factors.to_numpy()})
+        self.esios_fill = {
+            "source": "ESIOS 1293 · demanda real peninsular, ajustada a la escala de REData",
+            "hours": int(len(filled)), "from_utc": iso(filled.timestamp_utc.min()),
+            "to_utc": iso(filled.timestamp_utc.max()), "calibration_hours": int(len(shared)),
+        }
+        self.demand_source = f"{self.demand_source} + respaldo ESIOS ({len(filled)} h)"
+        return clean_demand(pd.concat([redata, filled], ignore_index=True), checked_at)
 
     def _fetch_redata(self, checked_at: datetime, days: int) -> pd.DataFrame:
         """Hourly peninsular demand of the last `days` from the REData "evolución" widget."""
@@ -181,7 +240,7 @@ class DemandService:
 
     def _recent_live(self, since) -> pd.DataFrame:
         """Previously fetched REData observations (memory, then disk) newer than `since`."""
-        frame = self._demand_cache if self._demand_cache is not None else self._read_live_cache()
+        frame = self._redata_cache if self._redata_cache is not None else self._read_live_cache()
         return frame.loc[frame.timestamp_utc >= since] if not frame.empty else frame
 
     def _read_live_cache(self) -> pd.DataFrame:
@@ -339,20 +398,22 @@ class DemandService:
         age_hours = (max(0.0, (pd.Timestamp.now(tz="UTC") - last).total_seconds() / 3600)
                      if available else None)
         fresh = available and age_hours <= self.freshness_hours
+        bridge = self._bridge_hours(last) if available else None
+        bridgeable = available and bridge <= self.max_bridge_hours
         last_value = float(demand.value.iloc[-1]) if available else None
         previous = (demand.loc[demand.timestamp_utc.eq(last - pd.Timedelta(hours=1))]
                     if fresh else demand.iloc[0:0])
         previous_value = float(previous.value.iloc[-1]) if not previous.empty else None
         weather = self.weather_data()
         history_ready, weather_ready, reason = self._input_readiness(demand, weather, last)
-        ready = bool(fresh and history_ready and weather_ready)
+        ready = bool(bridgeable and history_ready and weather_ready)
         if not available:
             reason = "No hay observaciones de demanda disponibles."
-        elif not fresh and not reason:
-            reason = (f"La última observación real tiene {age_hours:.1f} h y supera el "
-                      f"límite de {self.freshness_hours} h. Solo se permite simulación "
-                      "histórica con confirmación explícita.")
-        elif fresh and not weather_ready and not reason:
+        elif not bridgeable and not reason:
+            reason = (f"La última observación real tiene {age_hours:.1f} h: faltan {bridge} h "
+                      f"hasta la hora actual y el límite es de {self.max_bridge_hours} h. Solo "
+                      "se permite simulación histórica con confirmación explícita.")
+        elif not weather_ready and not reason:
             reason = "Open-Meteo no cubre las próximas 48 horas con temperatura horaria."
         return {
             "status": "ok" if ready else "degraded", "api": True, "model_loaded": True,
@@ -378,6 +439,9 @@ class DemandService:
             "last_demand_age_hours": age_hours,
             "freshness_limit_hours": self.freshness_hours,
             "demand_fresh": bool(fresh),
+            "bridge_hours": bridge,
+            "max_bridge_hours": self.max_bridge_hours,
+            "esios_fill": self.esios_fill,
             "historical_features_available": bool(history_ready),
             "forecast_weather_available": bool(weather_ready),
             "model_inputs_available": bool(history_ready and weather_ready),
@@ -402,9 +466,16 @@ class DemandService:
                              aligned.temperature_2m)
         except DataUnavailable as error:
             return False, False, str(error)
-        future = pd.date_range(last + pd.Timedelta(hours=1), periods=FORECAST_WEATHER_HOURS,
-                               freq="h")
-        return True, bool(weather.timestamp_utc.isin(future).sum() == FORECAST_WEATHER_HOURS), None
+        # Temperature is needed for the bridge hours too, up to 48 h past the current hour.
+        end = pd.Timestamp.now(tz="UTC").floor("h") + pd.Timedelta(hours=FORECAST_WEATHER_HOURS - 1)
+        future = pd.date_range(last + pd.Timedelta(hours=1), max(end, last), freq="h")
+        return True, bool(weather.timestamp_utc.isin(future).sum() == len(future)), None
+
+    @staticmethod
+    def _bridge_hours(last) -> int:
+        """Hours between the last observation and the current (first forecast) hour."""
+        current = pd.Timestamp.now(tz="UTC").floor("h")
+        return max(0, int((current - pd.Timestamp(last)) / pd.Timedelta(hours=1)) - 1)
 
     def _source_notice(self) -> str | None:
         if self.demand_source_error:
@@ -417,8 +488,10 @@ class DemandService:
     def predict(self, horizon: int, allow_stale_simulation: bool = False) -> dict:
         """Recursive hourly forecast: each prediction becomes the next hour's lag.
 
-        With stale demand it only runs as an explicitly confirmed historical simulation,
-        using archived (observed) temperatures instead of the forecast.
+        The forecast always covers `horizon` hours from the current hour. When the latest
+        observation is older, the model first predicts the hours in between (the bridge),
+        which are returned apart. Beyond max_bridge_hours it only runs as an explicitly
+        confirmed historical simulation from the last observation, with archived temperatures.
         """
         demand = self.observed_demand()
         weather = self.weather_data()
@@ -427,11 +500,15 @@ class DemandService:
                 "Faltan observaciones de demanda válidas; no se generó predicción.")
         origin = demand.timestamp_utc.iloc[-1]
         age = pd.Timestamp.now(tz="UTC") - origin
-        stale = age > pd.Timedelta(hours=self.freshness_hours)
+        bridge = self._bridge_hours(origin)
+        stale = bridge > self.max_bridge_hours
         if stale and not allow_stale_simulation:
             raise DataUnavailable(
                 f"Última demanda real: {origin.isoformat()} ({age.total_seconds()/3600:.1f} h). "
-                "Supera el límite de frescura. Confirma explícitamente la simulación histórica.")
+                f"Faltan {bridge} h hasta la hora actual y el límite es de "
+                f"{self.max_bridge_hours} h. Confirma explícitamente la simulación histórica.")
+        if stale:
+            bridge = 0
         matched = demand.merge(weather, on="timestamp_utc", how="inner").sort_values(
             "timestamp_utc")
         matched = matched[matched.timestamp_utc <= origin].tail(HISTORY_HOURS)
@@ -439,7 +516,8 @@ class DemandService:
             raise DataUnavailable(
                 f"Solo hay {len(matched)} horas alineadas; se necesitan 168 consecutivas "
                 "de demanda y temperatura para conservar lags y media móvil.")
-        future_times = pd.date_range(origin + pd.Timedelta(hours=1), periods=horizon, freq="h")
+        future_times = pd.date_range(origin + pd.Timedelta(hours=1), periods=bridge + horizon,
+                                     freq="h")
         future_temperatures = self._future_temperatures(weather, future_times, origin, stale)
 
         timestamps = pd.DatetimeIndex(matched.timestamp_utc)
@@ -462,7 +540,11 @@ class DemandService:
             temperatures.append(future_temperatures[predicted_at])
         return {"model": self.model_info["model_type"], "horizon_hours": horizon,
                 "unit": "MW", "forecast_origin_utc": origin.isoformat(),
-                "generated_at_utc": datetime.now(UTC).isoformat(), "predictions": predictions,
+                "generated_at_utc": datetime.now(UTC).isoformat(),
+                "predictions": predictions[bridge:],
+                # Hours between the last observation and now, predicted only to reach now.
+                "bridge_hours": bridge, "bridge_predictions": predictions[:bridge],
+                "esios_fill": self.esios_fill,
                 "prediction_mode": "historical_simulation" if stale else "current_forecast",
                 "simulation_reference_utc": origin.isoformat() if stale else None,
                 "demand_age_hours": age.total_seconds() / 3600,

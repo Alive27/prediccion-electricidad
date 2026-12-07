@@ -41,7 +41,7 @@ def load_model(path: Path) -> tuple[Any, dict[str, Any]]:
 
 
 def load_price_model(path: Path) -> tuple[Any, dict[str, Any]]:
-    """Load and validate the existing calendar-only PVPC estimator."""
+    """Load and validate the PVPC estimator (recent prices + calendar + tariff period)."""
     import joblib
 
     if not path.is_file():
@@ -55,6 +55,6 @@ def load_price_model(path: Path) -> tuple[Any, dict[str, Any]]:
         "model_type": type(model).__name__, "artifact": path.name,
         "target": "precio", "unit": "€/MWh", "frequency": "1h",
         "features": PRICE_FEATURES,
-        "timezone_convention": (
-            "Europe/Madrid (asunción explícita; el notebook no declara la zona del índice)"),
+        "inputs": "PVPC publicado de los últimos 7 días (ESIOS) + calendario y periodo 2.0TD",
+        "timezone_convention": "Europe/Madrid; desfases por filas horarias en UTC",
     }

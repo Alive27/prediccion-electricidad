@@ -18,9 +18,10 @@ from prices import PriceService
 
 
 MODEL_PATH = Path(os.getenv("MODEL_PATH", "/models/modelo_demanda_v01.joblib"))
-PRICE_MODEL_PATH = Path(os.getenv("PRICE_MODEL_PATH", "/models/modelo_precio_v01.joblib"))
+PRICE_MODEL_PATH = Path(os.getenv("PRICE_MODEL_PATH", "/models/modelo_precio_v02.joblib"))
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data/raw"))
 FRESHNESS_HOURS = int(os.getenv("MAX_DEMAND_AGE_HOURS", "6"))
+MAX_BRIDGE_HOURS = int(os.getenv("MAX_BRIDGE_HOURS", "48"))
 LOGGER = logging.getLogger(__name__)
 Horizon = Literal[6, 12, 24, 48]
 
@@ -33,7 +34,8 @@ async def lifespan(app: FastAPI):
     app.state.service = None
     try:
         model, model_info = load_model(MODEL_PATH)
-        app.state.service = DemandService(model, model_info, DATA_DIR, FRESHNESS_HOURS)
+        app.state.service = DemandService(model, model_info, DATA_DIR, FRESHNESS_HOURS,
+                                          MAX_BRIDGE_HOURS)
         app.state.curve_service = app.state.service
     except Exception as error:
         app.state.model_error = f"No se pudo cargar el modelo ({type(error).__name__}): {error}"
@@ -163,7 +165,7 @@ def prediction_tracking(days: int = Query(default=7, ge=1, le=90)):
     service = getattr(app.state, "service", None)
     if store.configured and service is not None:
         try:
-            store.record_actuals(service.observed_demand())
+            store.record_actuals(service.redata_demand())
         except Exception as error:  # the log must never break the endpoint
             LOGGER.warning("No se pudo obtener la demanda real para el registro: %s", error)
     return store.tracking(days)
@@ -195,5 +197,5 @@ def price_model_info():
 def predict_price(request: PricePredictionRequest):
     try:
         return app.state.price_service.predict(request.horizon_hours)
-    except ModelUnavailable as error:
+    except (ModelUnavailable, DataUnavailable) as error:
         raise _unavailable(error) from error

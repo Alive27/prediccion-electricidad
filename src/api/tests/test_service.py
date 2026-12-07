@@ -15,35 +15,89 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from artifacts import load_price_model  # noqa: E402
 from common import DataUnavailable, ModelUnavailable  # noqa: E402
 from demand import DemandService  # noqa: E402
-from features import FEATURES, PRICE_FEATURES, prepare_features  # noqa: E402
+from features import FEATURES, PRICE_FEATURES, prepare_features, tariff_period  # noqa: E402
 from prices import PriceService  # noqa: E402
+
+
+def _pvpc_response(stamps, values):
+    """A mocked ESIOS answer for the peninsular PVPC indicator."""
+    response = Mock(status_code=200)
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"indicator": {
+        "id": 1001, "name": "Término de facturación de energía activa del PVPC 2.0TD",
+        "magnitud": [{"name": "Precio", "unit": "€/MWh"}],
+        "geos": [{"geo_id": 8741, "geo_name": "Península"}],
+        "values": [{"datetime_utc": stamp.isoformat(), "geo_id": 8741, "value": value}
+                   for stamp, value in zip(stamps, values)],
+    }}
+    return response
 
 
 class PriceServiceTests(unittest.TestCase):
     class Model:
+        """Echoes the previous hour's price plus one, so the chaining can be followed."""
         feature_names_in_ = np.array(PRICE_FEATURES)
-        n_features_in_ = 4
+        n_features_in_ = 9
+
+        def __init__(self):
+            self.rows = []
 
         def predict(self, frame):
-            self.features = frame.copy()
-            return np.arange(len(frame), dtype=float) + 50
+            self.rows.append(frame.iloc[0].to_dict())
+            return frame.precio_actual.to_numpy() + 1.0
 
     def test_existing_artifact_loads_with_expected_schema(self):
-        path = Path(__file__).resolve().parents[3] / "models" / "modelo_precio_v01.joblib"
+        path = Path(__file__).resolve().parents[3] / "models" / "modelo_precio_v02.joblib"
         model, info = load_price_model(path)
         self.assertEqual(type(model).__name__, "RandomForestRegressor")
         self.assertEqual(info["features"], PRICE_FEATURES)
         self.assertEqual(info["unit"], "€/MWh")
 
-    def test_prediction_horizons_and_local_calendar_features(self):
+    def test_tariff_period_follows_2_0td(self):
+        local = "Europe/Madrid"
+        self.assertEqual(tariff_period(pd.Timestamp("2026-12-09 11:00", tz=local)), 1)   # punta
+        self.assertEqual(tariff_period(pd.Timestamp("2026-12-09 09:00", tz=local)), 2)   # llano
+        self.assertEqual(tariff_period(pd.Timestamp("2026-12-09 23:00", tz=local)), 2)
+        self.assertEqual(tariff_period(pd.Timestamp("2026-12-09 03:00", tz=local)), 3)   # valle
+        self.assertEqual(tariff_period(pd.Timestamp("2026-12-12 19:00", tz=local)), 3)   # sábado
+        self.assertEqual(tariff_period(pd.Timestamp("2026-12-08 19:00", tz=local)), 3)   # festivo
+
+    def test_prediction_chains_from_the_last_published_hour(self):
+        last = pd.Timestamp.now(tz="UTC").floor("h") - pd.Timedelta(hours=2)
+        stamps = pd.date_range(end=last, periods=200, freq="h")
+        values = np.arange(len(stamps), dtype=float) + 100
         model = self.Model()
-        service = PriceService(model, {"loaded": True})
+        service = PriceService(model, {"loaded": True}, "unit-test-token")
         for horizon in (6, 12, 24, 48):
-            result = service.predict(horizon)
-            self.assertEqual(len(result["records"]), horizon)
-            self.assertEqual(list(model.features.columns), PRICE_FEATURES)
-            self.assertEqual(result["prediction_type"], "model_estimate")
-            self.assertTrue(np.isfinite([r["price_eur_mwh"] for r in result["records"]]).all())
+            model.rows.clear()
+            with patch("prices.requests.get", return_value=_pvpc_response(stamps, values)):
+                result = service.predict(horizon)
+            records = result["records"]
+            self.assertEqual(len(records), horizon)
+            first = pd.Timestamp(records[0]["timestamp_utc"])
+            self.assertEqual(first, last + pd.Timedelta(hours=1))
+            self.assertEqual(result["last_observed_utc"], last.isoformat())
+            # First step uses the last published price; later steps use the previous prediction.
+            self.assertEqual(model.rows[0]["precio_actual"], values[-1])
+            self.assertEqual(model.rows[0]["precio_24h"], values[-24])
+            self.assertEqual(model.rows[0]["precio_168h"], values[-168])
+            self.assertEqual([r["price_eur_mwh"] for r in records],
+                             [values[-1] + step for step in range(1, horizon + 1)])
+
+    def test_prediction_needs_token_fresh_and_complete_prices(self):
+        with self.assertRaises(DataUnavailable):
+            PriceService(self.Model(), {}).predict(6)
+        service = PriceService(self.Model(), {}, "unit-test-token")
+        old = pd.date_range(end=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=3), periods=200,
+                            freq="h")
+        with patch("prices.requests.get", return_value=_pvpc_response(old, np.ones(200))):
+            with self.assertRaises(DataUnavailable):
+                service.predict(6)
+        recent = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("h"), periods=200, freq="h")
+        gappy = recent.delete(150)
+        with patch("prices.requests.get", return_value=_pvpc_response(gappy, np.ones(199))):
+            with self.assertRaises(DataUnavailable):
+                service.predict(6)
 
     def test_model_absence_and_invalid_horizon_are_errors(self):
         with self.assertRaises(ModelUnavailable):

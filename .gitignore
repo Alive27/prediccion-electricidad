@@ -8,6 +8,8 @@
 !data/raw/**
 !data/processed/
 !data/processed/**
+# Caché que regenera la API en cada ejecución
+data/cache/
 
 # Python
 __pycache__/

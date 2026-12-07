@@ -5,6 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
@@ -12,6 +13,7 @@ API_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = API_DIR.parents[1]
 sys.path.insert(0, str(API_DIR))
 import main as api  # noqa: E402
+from common import DataUnavailable  # noqa: E402
 
 
 @unittest.skipUnless(
@@ -25,7 +27,7 @@ class ApiContractTests(unittest.TestCase):
         cls.model_patch = patch.object(
             api, "MODEL_PATH", PROJECT_ROOT / "models" / "modelo_demanda_v01.joblib")
         cls.price_model_patch = patch.object(
-            api, "PRICE_MODEL_PATH", PROJECT_ROOT / "models" / "modelo_precio_v01.joblib")
+            api, "PRICE_MODEL_PATH", PROJECT_ROOT / "models" / "modelo_precio_v02.joblib")
         cls.data_patch = patch.object(api, "DATA_DIR", PROJECT_ROOT / "data" / "raw")
         cls.model_patch.start()
         cls.price_model_patch.start()
@@ -116,15 +118,28 @@ class ApiContractTests(unittest.TestCase):
         info = self.client.get("/prices/model")
         self.assertEqual(info.status_code, 200)
         self.assertTrue(info.json()["loaded"])
-        for horizon in (6, 12, 24, 48):
-            with self.subTest(horizon=horizon):
-                response = self.client.post(
-                    "/prices/predict", json={"horizon_hours": horizon})
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(len(response.json()["records"]), horizon)
-                self.assertEqual(response.json()["unit"], "€/MWh")
+        # A week of published prices stands in for ESIOS, so the test needs no token or network.
+        origin = pd.Timestamp.now(tz="UTC").floor("h")
+        week = pd.Series(np.linspace(90.0, 160.0, 168),
+                         index=pd.date_range(end=origin, periods=168, freq="h"))
+        service = api.app.state.price_service
+        with patch.object(service, "_model_history", return_value=(week, origin)):
+            for horizon in (6, 12, 24, 48):
+                with self.subTest(horizon=horizon):
+                    response = self.client.post(
+                        "/prices/predict", json={"horizon_hours": horizon})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(len(response.json()["records"]), horizon)
+                    self.assertEqual(response.json()["unit"], "€/MWh")
         self.assertEqual(self.client.post(
             "/prices/predict", json={"horizon_hours": 5}).status_code, 422)
+
+    def test_price_prediction_without_published_prices_is_503(self):
+        service = api.app.state.price_service
+        with patch.object(service, "_model_history",
+                          side_effect=DataUnavailable("Falta ESIOS_API_TOKEN.")):
+            response = self.client.post("/prices/predict", json={"horizon_hours": 24})
+        self.assertEqual(response.status_code, 503)
 
     def test_price_history_period_validation(self):
         with patch.object(api.app.state.price_service, "history", return_value={

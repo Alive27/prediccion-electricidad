@@ -24,7 +24,8 @@ BANDS = {   # relative bands over the forecast, cheapest third to most expensive
     "llano": ("Llano", "Precio intermedio"),
     "punta": ("Punta", "Horas más caras: mejor desplazar el consumo"),
 }
-MODEL_NOTE = "Precio horario estimado por el modelo de calendario; no es un precio oficial PVPC."
+MODEL_NOTE = ("Precio horario estimado por el modelo a partir del PVPC publicado de la última "
+              "semana; empieza tras la última hora publicada por ESIOS y no es un precio oficial.")
 
 
 def _frame(records: list[dict]) -> pd.DataFrame:
@@ -68,7 +69,7 @@ def _summary(frame: pd.DataFrame) -> None:
     prices, local = frame.price_eur_kwh, frame.local
     high, low = prices.idxmax(), prices.idxmin()
     html(grid([
-        metric("Siguiente hora", _kwh(prices.iloc[0]), "€/kWh",
+        metric("Primera hora prevista", _kwh(prices.iloc[0]), "€/kWh",
                f"{short_date(local.iloc[0])} · {local.iloc[0]:%H:%M} · "
                f"{BANDS[frame.band.iloc[0]][0]}"),
         metric("Media prevista", _kwh(prices.mean()), "€/kWh", f"{len(frame)} horas"),
@@ -135,7 +136,9 @@ def _details(frame: pd.DataFrame, model: dict) -> None:
     model_name = details.get("model_type", "RandomForest").replace("Regressor", "")
     html(card(card_header("Modelo de precios", "Artefacto cargado en la API y sus entradas."),
               grid([mini("Modelo", model_name if loaded is not False else "No cargado"),
-                    mini("Variables", "calendario", "hora, día de la semana, mes y día"),
+                    mini("Variables", "precios recientes",
+                         "hora anterior, mismo momento del día y la semana previos, media 24 h, "
+                         "calendario y periodo 2.0TD"),
                     mini("Unidad", "€/kWh", "salida del modelo en €/MWh ÷ 1000"),
                     mini("Zona horaria", LOCAL_ZONE, "hora peninsular")], 4, "v-minis")))
     top = frame.price_eur_kwh.max() or 1
@@ -188,8 +191,11 @@ def render(datasets: dict) -> None:
             return
         shown = int(st.session_state.get("price_forecast_horizon") or horizon)
         generated = forecast.get("generated_at_utc")
+        published = forecast.get("last_observed_utc")
+        source = f" · último PVPC publicado: {local_datetime(published)}" if published else ""
         html(note(f"{MODEL_NOTE} Generada el "
-                  f"{local_datetime(generated) if generated else 'sin fecha'} · {shown} horas."))
+                  f"{local_datetime(generated) if generated else 'sin fecha'} · {shown} horas"
+                  f"{source}."))
         generation_notice(shown, horizon, generated)
         predicted = _frame(forecast.get("records", []))
         if len(predicted) != shown:

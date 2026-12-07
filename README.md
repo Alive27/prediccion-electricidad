@@ -72,8 +72,8 @@ El repositorio, llamado `prediccion-electricidad`, tiene esta estructura:
 
 *   **Resumen:** Última demanda real disponible y resumen/gráfica de su previsión horaria cuando el modelo y sus entradas están listos.
 *   **Modelo:** Predicción de consumo con el artefacto existente, selector de 6, 12, 24 o 48 horas, resumen, gráficas y tabla horaria. Las simulaciones con datos antiguos requieren confirmación explícita.
-*   **Precios:** Estimación bajo demanda con `models/modelo_precio_v01.joblib`: se elige 6, 12, 24 o 48 horas y se pulsa «Generar previsión». La API devuelve €/MWh y la página muestra resumen, gráfica y tabla en €/kWh, con franjas valle/llano/punta. El modelo usa `hora`, `dia_semana`, `mes` y `dia_mes`; no utiliza demanda, meteorología, histórico de precios ni conexión a ESIOS.
-*   El notebook de precios no documenta la zona horaria del índice de entrenamiento: las fechas futuras usan `Europe/Madrid` como supuesto explícito, por lo que la compatibilidad temporal exacta no está validada.
+*   **Precios:** Estimación bajo demanda con `models/modelo_precio_v02.joblib`: se elige 6, 12, 24 o 48 horas y se pulsa «Generar previsión». El modelo predice el precio de la hora siguiente a partir del PVPC publicado (hora anterior, misma hora del día y de la semana anteriores y media de 24 h), el calendario y el periodo tarifario 2.0TD; para horizontes largos encadena sus propias predicciones. La API toma de ESIOS la última semana de PVPC (requiere `ESIOS_API_TOKEN`) y predice a partir de la última hora publicada, porque las horas ya publicadas son precio oficial. Devuelve €/MWh y la página muestra resumen, gráfica y tabla en €/kWh, con franjas valle/llano/punta.
+*   Entrenamiento del precio: `notebooks/modelo_precios_pvpc.ipynb` con `data/raw/precios_pvpc_2025_completo.csv` (PVPC 2025, indicador 1001). Error en el 20 % final de 2025: MAE 10,32 €/MWh y R² 0,92, frente a 17,63 €/MWh de la referencia «igual que la hora actual».
 *   **Datos y Estado del sistema:** Cobertura de los datos cargados, disponibilidad de la API, fuentes y estado independiente de los modelos de consumo y precios.
 
 > **Interfaz de Usuario (UI):** Las curvas temporales permiten desplazamiento y zoom, tooltips unificados y botón «Restablecer vista». Las horas se almacenan y comparan en UTC; la interfaz las presenta en Europe/Madrid, incluyendo la zona en el tooltip y las horas de cambio estacional.
@@ -90,7 +90,7 @@ MAX_DEMAND_AGE_HOURS=6
 DEMAND_LOOKBACK_DAYS=14
 API_TIMEOUT_SECONDS=35
 LIVE_DEMAND_CACHE_PATH=/cache/redata_demanda_live.parquet
-PRICE_MODEL_PATH=/models/modelo_precio_v01.joblib
+PRICE_MODEL_PATH=/models/modelo_precio_v02.joblib
 ```
 
 ### Desarrollo local (Sin Docker)
