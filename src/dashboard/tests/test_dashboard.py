@@ -215,7 +215,7 @@ class ViewTests(unittest.TestCase):
                 self.assertIn("price-table", markup)
                 self.assertIn("Valle", markup)
                 self.assertIn("Punta", markup)
-                self.assertIn("Siguiente hora", markup)
+                self.assertIn("Primera hora prevista", markup)
                 self.assertIn("€/kWh", markup)
         self.assertEqual([call.args[0] for call in predict.call_args_list], [6, 12, 24, 48])
 

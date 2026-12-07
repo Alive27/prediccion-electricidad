@@ -37,7 +37,7 @@ def _latest_price() -> dict:
 
 
 def _price_estimate() -> dict:
-    """Independent calendar-model estimate, reused for an hour within the session."""
+    """Independent price-model estimate, reused for an hour within the session."""
     saved = st.session_state.get("overview_price_estimate")
     if saved:
         generated = pd.Timestamp(saved.get("generated_at_utc"))
@@ -113,9 +113,9 @@ def _price(price: dict, estimate: dict) -> dict:
         value = number(first["price_eur_mwh"] / 1000, 4)
         when = first.get("timestamp_utc") or first["timestamp_local"]
         return {"label": "Precio estimado", "value": value,
-                "detail": "Estimación del modelo · siguiente hora",
+                "detail": "Estimación del modelo · primera hora prevista",
                 "time": f"Modelo de precio: {local_datetime(when)}",
-                "hotspot": f"{value} €/kWh · siguiente hora"}
+                "hotspot": f"{value} €/kWh · estimado"}
     if price.get("stale"):
         return {"label": "PVPC desactualizado", "value": "—",
                 "detail": "El dato antiguo no se muestra como actual",
@@ -162,7 +162,7 @@ def _notices(status: dict, price: dict) -> None:
                    "entradas actuales.")
     if price.get("status") == "not_configured":
         st.caption("No se ha configurado una fuente PVPC observada; la tarjeta muestra la "
-                   "estimación del modelo de calendario como dato distinto.")
+                   "estimación del modelo de precios como dato distinto.")
     elif price.get("stale"):
         st.caption("PVPC observado desactualizado desde "
                    f"{local_datetime(price.get('last_observation_utc'))}; la tarjeta "
