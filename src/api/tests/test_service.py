@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from artifacts import load_price_model  # noqa: E402
 from common import DataUnavailable, ModelUnavailable  # noqa: E402
 from demand import DemandService  # noqa: E402
-from features import FEATURES, PRICE_FEATURES, prepare_features, tariff_period  # noqa: E402
+from features import (FEATURES, PRICE_FEATURES, prepare_features, price_features,  # noqa: E402
+                      tariff_period)
 from prices import PriceService  # noqa: E402
 
 
@@ -35,23 +36,41 @@ def _pvpc_response(stamps, values):
 
 class PriceServiceTests(unittest.TestCase):
     class Model:
-        """Echoes the previous hour's price plus one, so the chaining can be followed."""
+        """Returns the price of the same hour one day earlier plus one, to follow the chain."""
         feature_names_in_ = np.array(PRICE_FEATURES)
-        n_features_in_ = 9
+        n_features_in_ = 18
 
         def __init__(self):
             self.rows = []
 
         def predict(self, frame):
-            self.rows.append(frame.iloc[0].to_dict())
-            return frame.precio_actual.to_numpy() + 1.0
+            self.rows.append(frame.copy())
+            return frame.precio_lag_24.to_numpy() + 1.0
 
     def test_existing_artifact_loads_with_expected_schema(self):
-        path = Path(__file__).resolve().parents[3] / "models" / "modelo_precio_v02.joblib"
+        path = (Path(__file__).resolve().parents[3] / "models"
+                / "modelo_precios_xgboost_v06.joblib")
         model, info = load_price_model(path)
-        self.assertEqual(type(model).__name__, "RandomForestRegressor")
+        self.assertEqual(type(model).__name__, "XGBRegressor")
         self.assertEqual(info["features"], PRICE_FEATURES)
+        self.assertEqual(info["version"], "V06")
         self.assertEqual(info["unit"], "€/MWh")
+
+    def test_features_use_lags_and_previous_day_means(self):
+        hours = pd.date_range("2026-11-01", periods=24 * 20, freq="h", tz="UTC")
+        prices = pd.Series(np.arange(len(hours), dtype=float), index=hours)
+        day = pd.date_range("2026-11-18", periods=24, freq="h", tz="Europe/Madrid")
+        rows = price_features(prices, day)
+        self.assertEqual(list(rows.columns), PRICE_FEATURES)
+        first = prices.index.get_loc(day[0].tz_convert("UTC"))
+        self.assertEqual(rows.precio_lag_24.iloc[0], prices.iloc[first - 24])
+        self.assertEqual(rows.precio_lag_336.iloc[0], prices.iloc[first - 336])
+        # The day's means are those of the hours before its 00:00, the same for every hour.
+        self.assertEqual(rows.media_24h_previas.nunique(), 1)
+        self.assertEqual(rows.media_24h_previas.iloc[0], prices.iloc[first - 24:first].mean())
+        self.assertEqual(rows.media_7dias_previos.iloc[0], prices.iloc[first - 168:first].mean())
+        with self.assertRaises(DataUnavailable):
+            price_features(prices.iloc[:200], day)
 
     def test_tariff_period_follows_2_0td(self):
         local = "Europe/Madrid"
@@ -62,42 +81,71 @@ class PriceServiceTests(unittest.TestCase):
         self.assertEqual(tariff_period(pd.Timestamp("2026-12-12 19:00", tz=local)), 3)   # sábado
         self.assertEqual(tariff_period(pd.Timestamp("2026-12-08 19:00", tz=local)), 3)   # festivo
 
-    def test_prediction_chains_from_the_last_published_hour(self):
-        last = pd.Timestamp.now(tz="UTC").floor("h") - pd.Timedelta(hours=2)
-        stamps = pd.date_range(end=last, periods=200, freq="h")
-        values = np.arange(len(stamps), dtype=float) + 100
-        model = self.Model()
-        service = PriceService(model, {"loaded": True}, "unit-test-token")
-        for horizon in (6, 12, 24, 48):
-            model.rows.clear()
-            with patch("prices.requests.get", return_value=_pvpc_response(stamps, values)):
-                result = service.predict(horizon)
-            records = result["records"]
-            self.assertEqual(len(records), horizon)
-            first = pd.Timestamp(records[0]["timestamp_utc"])
-            self.assertEqual(first, last + pd.Timedelta(hours=1))
-            self.assertEqual(result["last_observed_utc"], last.isoformat())
-            # First step uses the last published price; later steps use the previous prediction.
-            self.assertEqual(model.rows[0]["precio_actual"], values[-1])
-            self.assertEqual(model.rows[0]["precio_24h"], values[-24])
-            self.assertEqual(model.rows[0]["precio_168h"], values[-168])
-            self.assertEqual([r["price_eur_mwh"] for r in records],
-                             [values[-1] + step for step in range(1, horizon + 1)])
+    def test_horizon_starts_now_with_official_hours_then_estimates(self):
+        current = pd.Timestamp.now(tz="UTC").floor("h")
+        for published_ahead in (5, -1):   # ESIOS ahead of now, and ESIOS one hour late
+            last = current + pd.Timedelta(hours=published_ahead)
+            stamps = pd.date_range(end=last, periods=24 * 17, freq="h")
+            values = np.arange(len(stamps), dtype=float) + 100
+            known = pd.Series(values, index=stamps)
+            for horizon in (6, 12, 24, 48):
+                with self.subTest(ahead=published_ahead, horizon=horizon):
+                    service = PriceService(self.Model(), {"loaded": True}, "unit-test-token")
+                    with patch("prices.requests.get",
+                               return_value=_pvpc_response(stamps, values)):
+                        result = service.predict(horizon)
+                    records = result["records"]
+                    self.assertEqual(len(records), horizon)
+                    self.assertEqual(pd.Timestamp(records[0]["timestamp_utc"]), current)
+                    self.assertEqual(result["last_observed_utc"], last.isoformat())
+                    # Official PVPC where published; otherwise the price of the day before + 1,
+                    # which for later days is itself an estimate.
+                    expected = known.copy()
+                    for record in records:
+                        stamp = pd.Timestamp(record["timestamp_utc"])
+                        if stamp not in expected.index:
+                            expected[stamp] = expected[stamp - pd.Timedelta(hours=24)] + 1
+                        self.assertEqual(record["source"], "pvpc" if stamp <= last else "model")
+                        self.assertEqual(record["price_eur_mwh"], expected[stamp])
+                    self.assertEqual(result["official_hours"] + result["estimated_hours"],
+                                     horizon)
 
-    def test_prediction_needs_token_fresh_and_complete_prices(self):
+    def test_prediction_needs_token_recent_and_complete_prices(self):
         with self.assertRaises(DataUnavailable):
             PriceService(self.Model(), {}).predict(6)
         service = PriceService(self.Model(), {}, "unit-test-token")
-        old = pd.date_range(end=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=3), periods=200,
-                            freq="h")
-        with patch("prices.requests.get", return_value=_pvpc_response(old, np.ones(200))):
+        old = pd.date_range(end=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=3),
+                            periods=24 * 17, freq="h")
+        with patch("prices.requests.get", return_value=_pvpc_response(old, np.ones(len(old)))):
             with self.assertRaises(DataUnavailable):
                 service.predict(6)
-        recent = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("h"), periods=200, freq="h")
-        gappy = recent.delete(150)
-        with patch("prices.requests.get", return_value=_pvpc_response(gappy, np.ones(199))):
+        recent = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("h"), periods=24 * 17,
+                               freq="h")
+        gappy = recent.delete(len(recent) - 30)
+        with patch("prices.requests.get",
+                   return_value=_pvpc_response(gappy, np.ones(len(gappy)))):
+            with self.assertRaises(DataUnavailable):
+                service.predict(48)
+
+    def test_published_history_is_reused_for_ten_minutes(self):
+        stamps = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("h"), periods=24 * 17,
+                               freq="h")
+        response = _pvpc_response(stamps, np.ones(len(stamps)))
+        service = PriceService(self.Model(), {}, "unit-test-token")
+        with patch("prices.requests.get", return_value=response) as get:
+            service.predict(24)
+            service.predict(48)
+            self.assertEqual(get.call_count, 1)
+            downloaded_at, series = service._history
+            service._history = (downloaded_at - pd.Timedelta(minutes=11), series)
+            service.predict(6)
+            self.assertEqual(get.call_count, 2)
+        # A failed download is not kept: the next request asks ESIOS again.
+        service._history = None
+        with patch("prices.requests.get", side_effect=requests.ConnectionError) as get:
             with self.assertRaises(DataUnavailable):
                 service.predict(6)
+            self.assertIsNone(service._history)
 
     def test_model_absence_and_invalid_horizon_are_errors(self):
         with self.assertRaises(ModelUnavailable):
@@ -266,7 +314,7 @@ class DemandServiceTests(unittest.TestCase):
         service.esios.token = ""
         curves = service.esios_curves(hours=24)
         self.assertEqual(curves["curves"]["real"]["status"], "not_configured")
-        self.assertIn("ESIOS_API_TOKEN", curves["curves"]["real"]["error"])
+        self.assertIn("ESIOS_TOKEN", curves["curves"]["real"]["error"])
         self.assertEqual(curves["curves"]["real"]["records"], [])
 
     def test_esios_cached_values_are_marked_as_cache_when_token_is_missing(self):

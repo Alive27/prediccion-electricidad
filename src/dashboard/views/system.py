@@ -22,25 +22,25 @@ def _row(icon: str, color: str, label: str, ok: bool | None, ready: str,
 
 def _service_rows(status: dict | None, model: dict) -> list[tuple]:
     if status is None:
-        return [("server", "#0a84ff", "API · disponibilidad", "Sin conexión", "error"),
+        return [("server", "#0a84ff", "Disponibilidad de la API", "Sin conexión", "error"),
                 ("model", "#af52de", "Modelo y fuentes", "No comprobables", "pending")]
     get = status.get
     return [
-        _row("server", "#0a84ff", "API · disponibilidad", get("api"), "Operativa",
+        _row("server", "#0a84ff", "Disponibilidad de la API", get("api"), "Operativa",
              "No disponible"),
         _row("model", "#af52de", "Artefacto y esquema del modelo",
              bool(get("model_loaded") and get("model_schema_valid")),
              model.get("model_type", "Cargado").replace("Regressor", ""), "No disponible"),
-        _row("tower", "#ff9500", "Fuente de demanda · REData",
+        _row("tower", "#ff9500", "Fuente de demanda (REData)",
              get("demand_source_status") == "connected", "Conectada", "Sin conexión"),
         _row("clock", "#30b0c7", "Frescura de la última demanda", get("demand_fresh"),
              "Dentro del límite", "Desactualizada"),
         _row("history", "#8e8e93", "Histórico y retardos del modelo",
              get("historical_features_available"), "Disponibles", "Insuficientes"),
-        _row("thermo", "#ff3b30", "Temperaturas futuras · Open-Meteo",
+        _row("thermo", "#ff3b30", "Temperaturas previstas (Open-Meteo)",
              get("forecast_weather_available"), "48 horas disponibles", "No disponibles"),
-        _row("bolt", "#34c759", "Previsión operativa · 48 h", get("future_forecast_available"),
-             "Lista", "Bloqueada"),
+        _row("bolt", "#34c759", "Previsión de las próximas 48 horas",
+             get("future_forecast_available"), "Lista", "Bloqueada"),
         _row("refresh", "#5e5ce6", "Histórico apto para simulación",
              get("historical_simulation_available"), "Sí, con confirmación",
              "Entradas insuficientes"),
@@ -50,17 +50,19 @@ def _service_rows(status: dict | None, model: dict) -> list[tuple]:
 def _data_rows(datasets: dict) -> tuple[list[tuple], str | None]:
     state, tone = dataset_status(datasets["demand"])
     if datasets["demand"].available:
-        state = f"{state} · {number(datasets['demand'].quality['records'])} registros"
-    rows = [("database", "#3ecf8e", "Histórico local 2024 · REData", state, TONES[tone])]
+        state = f"{state}, {number(datasets['demand'].quality['records'])} registros"
+    rows = [("database", "#3ecf8e", "Histórico de demanda de 2024 (REData)", state, TONES[tone])]
     try:
         price = api_client.cached_price_model()
     except (requests.RequestException, ValueError):
         rows.append(("payments", "#ff9500", "Modelo de precios", "Sin conexión", "error"))
         return rows, None
     loaded = price.get("loaded", False)
+    info = price.get("model", {})
+    name = " ".join(str(part) for part in (info.get("name"), info.get("version")) if part)
     rows.append(("payments", "#ff9500", "Modelo de precios",
-                 price.get("model", {}).get("model_type", "Cargado").replace("Regressor", "")
-                 if loaded else "No cargado", "success" if loaded else "error"))
+                 (name or info.get("model_type", "Cargado")) if loaded else "No cargado",
+                 "success" if loaded else "error"))
     return rows, None if loaded else price.get("error")
 
 
@@ -117,7 +119,7 @@ def render(datasets: dict) -> None:
 
     problems = sum(tone != "success" for *_, tone in service + data)
     checked = status.get("demand_source_checked_at_utc") if status else None
-    when = f" · comprobado {clock(checked)}" if checked else ""
+    when = f", comprobado a las {clock(checked)}" if checked else ""
     html(ornament(("Todo operativo" if not problems else
                    f"{problems} comprobaciones con avisos") + when,
                   "success" if not problems else "warning"))

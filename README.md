@@ -57,7 +57,7 @@ El repositorio, llamado `prediccion-electricidad`, tiene esta estructura:
 ## ⚙️ Datos y modelo
 
 *   **Demanda reciente peninsular:** endpoint `GET /es/datos/demanda/evolucion`, con `time_trunc=hour`, `geo_trunc=electric_system`, `geo_limit=peninsular` y `geo_ids=8741`. El widget demanda-tiempo-real devuelve datos nacionales y falla con HTTP 502 al aplicarle el filtro peninsular en esta consulta; no se usa esa serie nacional para el modelo peninsular. `evolucion` devuelve el indicador horario regional Demanda; no requiere token. El servicio conserva en caché el instante UTC y el *last-update* que informa REData.
-*   **Curvas recientes oficiales:** ESIOS `/indicators/1293` (demanda real peninsular) y `/indicators/544` (demanda prevista peninsular), conservando los instantes recibidos y midiendo la resolución desde ellos. Requieren `ESIOS_API_TOKEN` personal. El endpoint interno `/curves` informa el estado y error de cada curva y persiste una caché separada; nunca interpola ni presenta puntos ausentes como observados.
+*   **Curvas recientes oficiales:** ESIOS `/indicators/1293` (demanda real peninsular) y `/indicators/544` (demanda prevista peninsular), conservando los instantes recibidos y midiendo la resolución desde ellos. Requieren `ESIOS_TOKEN` personal. El endpoint interno `/curves` informa el estado y error de cada curva y persiste una caché separada; nunca interpola ni presenta puntos ausentes como observados.
 *   **Histórico:** `data/raw/redata_demanda_2024.parquet` y `data/raw/openmeteo_madrid_2024.parquet` permanecen intactos. La vista Datos muestra su cobertura y la evaluación retrospectiva (`/evaluation`) los usa; nunca se emplean para afirmar que la demanda es actual.
 *   **Meteorología interna del modelo:** temperatura horaria a 2 m de Madrid desde Open-Meteo Forecast API. El servicio no comercial no requiere clave; requiere atribución CC BY 4.0. Es una variable de entrada del modelo, no una sección pública del dashboard.
 *   **Previsión:** `models/modelo_demanda_v01.joblib` (puede repetirse el entrenamiento con `src/models/entrenar_demanda.py`; ver «Ingesta y reentrenamiento»). El artefacto es `RandomForestRegressor` y espera, en este orden: `hora`, `dia_semana`, `mes`, `temperature_2m`, `demanda_lag_1`, `demanda_lag_24`, `demanda_lag_168` y `media_24h`. La preparación conserva las definiciones del notebook (desplazamientos 23/167 y media móvil de 24 filas). La API predice recursivamente hasta 48 horas.
@@ -72,8 +72,8 @@ El repositorio, llamado `prediccion-electricidad`, tiene esta estructura:
 
 *   **Resumen:** Última demanda real disponible y resumen/gráfica de su previsión horaria cuando el modelo y sus entradas están listos.
 *   **Modelo:** Predicción de consumo con el artefacto existente, selector de 6, 12, 24 o 48 horas, resumen, gráficas y tabla horaria. Las simulaciones con datos antiguos requieren confirmación explícita.
-*   **Precios:** Estimación bajo demanda con `models/modelo_precio_v02.joblib`: se elige 6, 12, 24 o 48 horas y se pulsa «Generar previsión». El modelo predice el precio de la hora siguiente a partir del PVPC publicado (hora anterior, misma hora del día y de la semana anteriores y media de 24 h), el calendario y el periodo tarifario 2.0TD; para horizontes largos encadena sus propias predicciones. La API toma de ESIOS la última semana de PVPC (requiere `ESIOS_API_TOKEN`) y predice a partir de la última hora publicada, porque las horas ya publicadas son precio oficial. Devuelve €/MWh y la página muestra resumen, gráfica y tabla en €/kWh, con franjas valle/llano/punta.
-*   Entrenamiento del precio: `notebooks/modelo_precios_pvpc.ipynb` con `data/raw/precios_pvpc_2025_completo.csv` (PVPC 2025, indicador 1001). Error en el 20 % final de 2025: MAE 10,32 €/MWh y R² 0,92, frente a 17,63 €/MWh de la referencia «igual que la hora actual».
+*   **Precios:** Previsión bajo demanda con `models/modelo_precios_xgboost_v06.joblib` (XGBoost, versión V06): se elige 6, 12, 24 o 48 horas desde la hora actual y se pulsa «Generar previsión». ESIOS publica el PVPC de cada día la tarde anterior, así que las horas ya publicadas se muestran con el **PVPC oficial** y solo se estiman las demás (barras rayadas en la gráfica y columna «Origen» en la tabla). El modelo predice un día completo a partir del precio de la misma hora de hace 1, 7 y 14 días, las medias de las 24 h y los 7 días anteriores, el calendario y el periodo tarifario 2.0TD; si el día previo aún no está publicado, usa su propia estimación. La API toma de ESIOS las dos últimas semanas de PVPC (requiere `ESIOS_TOKEN`), devuelve €/MWh y la página muestra €/kWh con franjas valle/llano/punta. Los demás artefactos de `models/` (`modelo_precio_v02`, `modelo_precio_v03`) no los usa la aplicación.
+*   Entrenamiento del precio: `notebooks/modelo_precios_futuro_24h.ipynb` con `data/raw/precios_pvpc_2025_completo.csv` (PVPC 2025, indicador 1001). En la prueba (desde el 22-10-2025, 1.705 horas) el modelo V06 obtiene MAE 17,26 €/MWh y R² 0,82 prediciendo cada día completo por adelantado.
 *   **Datos y Estado del sistema:** Cobertura de los datos cargados, disponibilidad de la API, fuentes y estado independiente de los modelos de consumo y precios.
 
 > **Interfaz de Usuario (UI):** Las curvas temporales permiten desplazamiento y zoom, tooltips unificados y botón «Restablecer vista». Las horas se almacenan y comparan en UTC; la interfaz las presenta en Europe/Madrid, incluyendo la zona en el tooltip y las horas de cambio estacional.
@@ -82,7 +82,7 @@ El repositorio, llamado `prediccion-electricidad`, tiene esta estructura:
 
 ## 🛠️ Configuración e Instalación
 
-Copia `.env.example` a `.env` si quieres cambiar los valores predeterminados. REData no requiere token; ESIOS sí necesita un token personal (`ESIOS_API_TOKEN`). Solicítalo a REE/ESIOS y añádelo solo a `.env` local o al gestor de secretos del despliegue, **nunca al repositorio**. Sin token, ESIOS se marca como no configurado y se conserva una caché anterior si existe.
+Copia `.env.example` a `.env` si quieres cambiar los valores predeterminados. REData no requiere token; ESIOS sí necesita un token personal (`ESIOS_TOKEN`). Solicítalo a REE/ESIOS y añádelo solo a `.env` local o al gestor de secretos del despliegue, **nunca al repositorio**. Sin token, ESIOS se marca como no configurado y se conserva una caché anterior si existe.
 
 Variables de entorno principales:
 ```env
@@ -90,7 +90,7 @@ MAX_DEMAND_AGE_HOURS=6
 DEMAND_LOOKBACK_DAYS=14
 API_TIMEOUT_SECONDS=35
 LIVE_DEMAND_CACHE_PATH=/cache/redata_demanda_live.parquet
-PRICE_MODEL_PATH=/models/modelo_precio_v02.joblib
+PRICE_MODEL_PATH=/models/modelo_precios_xgboost_v06.joblib
 ```
 
 ### Desarrollo local (Sin Docker)
@@ -139,7 +139,7 @@ docker compose up --build
 *   `GET /ready`: Informa conexión de REData/Open-Meteo, última observación, frescura, entradas históricas para simulación y disponibilidad de previsión actual. Devuelve 503 cuando no puede producirse una previsión actual.
 *   `GET /model/info`: Tipo de modelo y contrato validado de variables.
 *   `GET /history?limit=168`: Observaciones de demanda con procedencia; admite `start` y `end` ISO 8601.
-*   `GET /curves?hours=168`: Indicadores ESIOS 1293 y 544, separados y con metadatos de resolución, frescura y conexión; requiere `ESIOS_API_TOKEN`.
+*   `GET /curves?hours=168`: Indicadores ESIOS 1293 y 544, separados y con metadatos de resolución, frescura y conexión; requiere `ESIOS_TOKEN`.
 *   `GET /comparison?hours=48`: Comparación REData/ESIOS únicamente en marcas temporales UTC exactamente coincidentes.
 *   `POST /predict`: Cuerpo `{"horizon_hours":48}`; horizontes permitidos 6, 12, 24 o 48, en horas. Para datos obsoletos se requiere además `{"allow_stale_simulation":true}` y las temperaturas históricas exactas deben estar disponibles.
 *   `GET /evaluation`: Evaluación retrospectiva técnica, no expuesta en las páginas públicas.
@@ -171,7 +171,9 @@ El esquema de `schema_bbdd.sql` está creado en PostgreSQL (Supabase) y tiene do
 
 La conexión se configura con `DATABASE_URL` en el `.env` (cadena del *Session pooler* de Supabase, ver `.env.example`); nunca se versiona. Es opcional: sin ella la API y el dashboard funcionan igual y el registro aparece como no configurado.
 
-ESIOS requiere `ESIOS_API_TOKEN`. El indicador 1001 es PVPC (término de energía de la tarifa regulada); no debe confundirse con el indicador 600, que es el mercado diario SPOT. El artefacto solo tiene variables temporales, así que estas estimaciones son una proyección calendario basada en el Random Forest entrenado y no incorporan condiciones futuras de oferta/demanda. La zona horaria futura se asume Europe/Madrid porque el notebook no deja constancia de la conversión temporal aplicada al índice.
+> **Mejora futura:** la API y el dashboard leen el histórico de los Parquet versionados y de las fuentes en directo, no de Supabase, y la tabla `features_ml` del esquema no se rellena. Leer el histórico desde la base de datos exige primero completar la carga (`load_to_db.py` con los mismos ficheros y periodos que los datos versionados) y añadir a la API una capa de lectura con los Parquet como respaldo, para que la base de datos siga siendo opcional. En esta versión Supabase se usa para el registro y seguimiento de las previsiones.
+
+ESIOS requiere `ESIOS_TOKEN`. El indicador 1001 es PVPC (término de energía de la tarifa regulada); no debe confundirse con el indicador 600, que es el mercado diario SPOT. El modelo de precio V06 usa precios PVPC de días anteriores, calendario y periodo tarifario; no incorpora variables de oferta o demanda futuras (renovables, gas, demanda prevista), así que sus estimaciones son orientativas y nunca sustituyen al PVPC oficial publicado.
 
 ---
 
@@ -209,7 +211,7 @@ Son pasos manuales y opcionales: el repositorio ya incluye los Parquet de 2024 y
 python -m pip install -r requirements-ingesta.txt
 python src/ingestion/descargar_redata.py       # demanda (REData, sin token)
 python src/ingestion/descargar_openmeteo.py    # temperatura (Open-Meteo)
-python src/ingestion/descargar_esios.py        # precio PVPC (requiere ESIOS_API_TOKEN en .env)
+python src/ingestion/descargar_esios.py        # precio PVPC (requiere ESIOS_TOKEN en .env)
 python src/models/entrenar_demanda.py          # reentrena la demanda
 python src/models/entrenar_precio.py           # reentrena el precio
 ```

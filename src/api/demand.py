@@ -66,7 +66,7 @@ class DemandService:
         self.session = http_session()
         self.esios = EsiosCurves(
             self.session, Path(os.getenv("ESIOS_CACHE_DIR", str(data_dir.parent / "cache"))),
-            os.getenv("ESIOS_API_TOKEN", "").strip())
+            os.getenv("ESIOS_TOKEN", "").strip())
         live_cache = os.getenv("LIVE_DEMAND_CACHE_PATH")
         self.live_cache_path = Path(live_cache) if live_cache else None
 
@@ -146,7 +146,7 @@ class DemandService:
             self.demand_source_status = "connected"
             self.demand_source_error = None
             self.demand_source_last_success_at = checked_at
-            self.demand_source = "REData · evolución de demanda peninsular"
+            self.demand_source = "REData, demanda peninsular"
             result = clean_demand(pd.concat([local, previous, live], ignore_index=True),
                                   checked_at)
             self._persist_live_cache(result)
@@ -190,11 +190,11 @@ class DemandService:
         filled = pd.DataFrame({"timestamp_utc": missing.index,
                                "value": missing.to_numpy() / factors.to_numpy()})
         self.esios_fill = {
-            "source": "ESIOS 1293 · demanda real peninsular, ajustada a la escala de REData",
+            "source": "ESIOS, demanda real peninsular ajustada a la escala de REData",
             "hours": int(len(filled)), "from_utc": iso(filled.timestamp_utc.min()),
             "to_utc": iso(filled.timestamp_utc.max()), "calibration_hours": int(len(shared)),
         }
-        self.demand_source = f"{self.demand_source} + respaldo ESIOS ({len(filled)} h)"
+        self.demand_source = f"{self.demand_source} y ESIOS como respaldo ({len(filled)} h)"
         return clean_demand(pd.concat([redata, filled], ignore_index=True), checked_at)
 
     def _fetch_redata(self, checked_at: datetime, days: int) -> pd.DataFrame:
@@ -419,13 +419,13 @@ class DemandService:
             "status": "ok" if ready else "degraded", "api": True, "model_loaded": True,
             "model_schema_valid": True, "data_available": available,
             "model_ready": bool(history_ready),
-            "demand_source": "REData · demanda peninsular",
+            "demand_source": "REData, demanda peninsular",
             "demand_source_status": self.demand_source_status,
             "demand_source_error": self.demand_source_error,
             "demand_source_checked_at_utc": iso(self.demand_source_checked_at),
             "demand_source_updated_at_utc": iso(self.demand_source_updated_at),
             "demand_source_last_success_at_utc": iso(self.demand_source_last_success_at),
-            "weather_source": "Open-Meteo · Madrid · temperatura a 2 m",
+            "weather_source": "Open-Meteo, temperatura en Madrid",
             "weather_source_status": self.weather_source_status,
             "weather_source_error": self.weather_source_error,
             "weather_source_checked_at_utc": iso(self.weather_source_checked_at),
@@ -459,7 +459,7 @@ class DemandService:
             "timestamp_utc")
         aligned = aligned[aligned.timestamp_utc <= last].tail(HISTORY_HOURS)
         if len(aligned) < HISTORY_HOURS:
-            return False, False, (f"Hay {len(aligned)} horas alineadas; se requieren 168 "
+            return False, False, (f"Hay {len(aligned)} horas alineadas y se requieren 168 "
                                   "consecutivas de demanda y temperatura.")
         try:
             prepare_features(aligned.value, pd.DatetimeIndex(aligned.timestamp_utc),
@@ -480,7 +480,7 @@ class DemandService:
     def _source_notice(self) -> str | None:
         if self.demand_source_error:
             return ("REData no está accesible en la última consulta "
-                    f"({self.demand_source_error}); se conserva el último dato real.")
+                    f"({self.demand_source_error}). Se conserva el último dato real.")
         if self.demand_source_status != "connected":
             return "Aún no se ha confirmado una consulta reciente a REData."
         return None
@@ -497,7 +497,7 @@ class DemandService:
         weather = self.weather_data()
         if demand.empty:
             raise DataUnavailable(
-                "Faltan observaciones de demanda válidas; no se generó predicción.")
+                "Faltan observaciones de demanda válidas y no se ha generado la previsión.")
         origin = demand.timestamp_utc.iloc[-1]
         age = pd.Timestamp.now(tz="UTC") - origin
         bridge = self._bridge_hours(origin)
@@ -514,7 +514,7 @@ class DemandService:
         matched = matched[matched.timestamp_utc <= origin].tail(HISTORY_HOURS)
         if len(matched) < HISTORY_HOURS:
             raise DataUnavailable(
-                f"Solo hay {len(matched)} horas alineadas; se necesitan 168 consecutivas "
+                f"Solo hay {len(matched)} horas alineadas y se necesitan 168 consecutivas "
                 "de demanda y temperatura para conservar lags y media móvil.")
         future_times = pd.date_range(origin + pd.Timedelta(hours=1), periods=bridge + horizon,
                                      freq="h")
@@ -568,7 +568,7 @@ class DemandService:
             missing = future_times.difference(pd.DatetimeIndex(future.timestamp_utc))
             raise DataUnavailable(
                 f"Faltan {len(missing)} temperaturas horarias para las horas posteriores "
-                f"a {origin.isoformat()}; no se sustituyen ni interpolan.")
+                f"a {origin.isoformat()}. No se sustituyen ni se interpolan.")
         return dict(zip(future.timestamp_utc, future.temperature_2m.astype(float)))
 
     def evaluation(self) -> dict:

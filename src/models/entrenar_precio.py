@@ -9,7 +9,7 @@ a partir del calendario; no es una previsión de mercado (ver la documentación)
 
 Datos de entrada: el Parquet que guarda el cuaderno, data/raw/precios_pvpc_2025.parquet,
 que no está versionado. Si no existe, se puede descargar con --descargar, que
-necesita la librería `esios` y un token de ESIOS en ESIOS_API_TOKEN (o ESIOS_TOKEN)
+necesita la librería `esios` y un token de ESIOS en ESIOS_TOKEN
 dentro del .env. El notebook descarga del 1 al 7 de enero de 2025; se mantiene
 ese rango por defecto.
 
@@ -61,9 +61,9 @@ def descargar_precios(archivo=ARCHIVO_PRECIOS):
         ) from error
 
     load_dotenv()
-    token = os.getenv("ESIOS_API_TOKEN") or os.getenv("ESIOS_TOKEN")
+    token = os.getenv("ESIOS_TOKEN")
     if not token:
-        raise SystemExit("Falta ESIOS_API_TOKEN (o ESIOS_TOKEN) en el .env")
+        raise SystemExit("Falta ESIOS_TOKEN en el .env")
     os.environ["ESIOS_API_KEY"] = token
 
     precios = ESIOSClient().indicators.get(INDICADOR_PVPC).historical(

@@ -166,6 +166,8 @@ html, body, [data-testid="stApp"] {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
 }
 .stApp .st-key-sidebar-theme [role="radio"] [data-testid="stIconMaterial"] { font-size: 15px; color: inherit; }
+/* The hidden label keeps an 8px gap that pushed each icon off-centre. */
+.stApp .st-key-sidebar-theme [role="radio"] span { gap: 0; }
 .stApp .st-key-sidebar-theme [data-testid="stButtonGroup"] [role="radio"][aria-checked="true"] {
   background: var(--segment); color: var(--ink);
 }
@@ -249,7 +251,10 @@ html, body, [data-testid="stApp"] {
   background: var(--zebra); box-shadow: 0 0 0 1px var(--line) inset;
 }
 /* Markdown tables come with Streamlit's cell borders and margins; these tables use zebra rows. */
-.stApp .v-tb, .stApp .data-table table { margin: 0; border: 0; }
+.stApp .v-tb, .stApp .data-table table {
+  margin: 0; border: 0; border-collapse: separate; border-spacing: 0;
+}
+.stApp .v-tb tr, .stApp .data-table tr,
 .stApp .v-tb th, .stApp .v-tb td, .stApp .data-table th, .stApp .data-table td { border: 0; }
 .v-tb { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
 .v-tb th {
@@ -494,7 +499,7 @@ html, body, [data-testid="stApp"] {
 [data-testid="stFileUploaderDropzoneInstructions"] > div > span { font-size: 0; }
 [data-testid="stFileUploaderDropzoneInstructions"] > div > span::after { content: "Arrastra tu Parquet aquí"; font-size: 13px; color: var(--ink); }
 [data-testid="stFileUploaderDropzoneInstructions"] small { font-size: 0; }
-[data-testid="stFileUploaderDropzoneInstructions"] small::after { content: "Archivo Parquet · hasta 200 MB"; font-size: 12px; color: var(--ink-3); }
+[data-testid="stFileUploaderDropzoneInstructions"] small::after { content: "Archivo Parquet de hasta 200 MB"; font-size: 12px; color: var(--ink-3); }
 [data-testid="stFileUploaderDropzone"] button { font-size: 0; }
 [data-testid="stFileUploaderDropzone"] button::after { content: "Seleccionar archivo"; font-size: 13px; }
 [data-testid="stFileUploaderDropzone"] button p { display: none; }

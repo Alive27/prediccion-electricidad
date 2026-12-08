@@ -94,7 +94,7 @@ class EsiosCurves:
         if not self.token:
             for key in ESIOS_SERIES:
                 self._read_cache(key)
-                self._meta[key].update(status="not_configured", error="Falta ESIOS_API_TOKEN.")
+                self._meta[key].update(status="not_configured", error="Falta ESIOS_TOKEN.")
             return self._serialize(hours)
 
         end = pd.Timestamp(now)

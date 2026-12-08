@@ -8,6 +8,8 @@ import streamlit as st
 from services.data_quality import Dataset, prepare
 from utils.paths import candidate_paths
 
+MANUAL_SOURCE = "Carga manual en memoria"
+
 
 @st.cache_data(show_spinner=False, max_entries=12)
 def read_disk(kind: str, path: str, mtime_ns: int, size: int) -> Dataset:
@@ -18,7 +20,7 @@ def read_disk(kind: str, path: str, mtime_ns: int, size: int) -> Dataset:
 @st.cache_data(show_spinner=False, max_entries=8)
 def read_upload(kind: str, content: bytes) -> Dataset:
     return prepare(kind, pd.read_parquet(BytesIO(content), engine="pyarrow"),
-                   "Carga manual · solo en memoria")
+                   MANUAL_SOURCE)
 
 
 def load_local(kind: str) -> Dataset:
@@ -51,7 +53,7 @@ def load_upload(kind: str, content: bytes, checked_paths: tuple[str, ...],
     try:
         dataset = read_upload(kind, content)
     except Exception as error:
-        dataset = Dataset(kind=kind, source="Carga manual · solo en memoria",
+        dataset = Dataset(kind=kind, source=MANUAL_SOURCE,
                           errors=(f"No se pudo leer el Parquet ({type(error).__name__}).",))
     dataset.checked_paths = checked_paths
     dataset.errors = previous_errors + dataset.errors

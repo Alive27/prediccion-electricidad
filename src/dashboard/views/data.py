@@ -14,6 +14,7 @@ from components.icons import svg
 from components.layout import header
 from components.states import dataset_ready, discard_manual, upload_fallback
 from services import api_client
+from services.data_loader import MANUAL_SOURCE
 from services.data_quality import Dataset
 from utils.formatting import (LOCAL_TZ, MONTHS, clock, frequency, number, short_date,
                               short_datetime)
@@ -66,8 +67,8 @@ def _flow_card(status: dict | None) -> None:
                 ("Sin conexión", "error") if tracking.get("configured") else
                 ("No configurada", "pending"))
     row = (f'<div class="v-dbrow">{icon_tile(*TILES["Supabase"], "sm")}<div class="v-grow">'
-           '<b>Base de datos · Supabase (PostgreSQL)</b><p>Registro de previsiones actuales '
-           'para el seguimiento del modelo · las simulaciones no se guardan</p></div>'
+           '<b>Base de datos Supabase (PostgreSQL)</b><p>Guarda las previsiones actuales para '
+           'el seguimiento del modelo. Las simulaciones no se guardan.</p></div>'
            f'{_state(*database)}</div>')
     html(card(card_header("Flujo de datos",
                           "Estado real de cada fuente y servicio que alimenta el dashboard."),
@@ -82,13 +83,13 @@ def _recent(frame: pd.DataFrame) -> None:
                  (number(row.demand_mw), "strong")]
                 for row in frame.iloc[::-1].head(8).itertuples()]
         html(card(card_header("Demanda actual",
-                              "Observaciones recientes consultadas a REData · unidad MW."),
+                              "Últimas horas de demanda real, en MW."),
                   table_html([Column("Fecha", "40%"), Column("Hora", "25%"),
-                              Column("Demanda · MW", "35%", True)], rows,
+                              Column("Demanda (MW)", "35%", True)], rows,
                              label="Demanda actual")))
     with right:
         charts.recent_line(frame, "data_last_24h", "Últimas 24 horas observadas",
-                           "Demanda real · REData · hora peninsular.")
+                           "Demanda real de las últimas 24 horas, en hora peninsular.")
 
 
 def _coverage(dataset: Dataset) -> tuple[list[str], list[float], list[str]]:
@@ -113,14 +114,15 @@ def _history_card(dataset: Dataset) -> None:
     first, last = dataset.frame.timestamp.min(), dataset.frame.timestamp.max()
     issues = dataset.quality["invalid_records"] + dataset.quality["duplicate_rows"]
     with st.container(key="plot-history-2024"):
-        html(card_header("Histórico local de 2024",
-                         "Archivo independiente de la demanda actual de REData."))
+        html(card_header("Histórico de 2024",
+                         "Demanda de 2024 que usa el dashboard como referencia. No se muestra "
+                         "como dato actual.", chip(*dataset_status(dataset))))
         html(grid([
             mini("Registros válidos", number(dataset.quality["records"]),
-                 f"Horas registradas · frecuencia {frequency(dataset.quality['step'])}"),
-            mini("Periodo local del archivo", f"{first:%d/%m/%Y} — {last:%d/%m/%Y}"),
+                 f"Horas registradas con frecuencia {frequency(dataset.quality['step'])}"),
+            mini("Periodo", f"Del {first:%d/%m/%Y} al {last:%d/%m/%Y}"),
             mini("Filas excluidas", number(issues), "Horas repetidas o inexistentes"),
-            mini("Zona horaria", LOCAL_TZ, "Hora peninsular"),
+            mini("Zona horaria", "Hora peninsular", LOCAL_TZ),
         ], 4, "v-minis"))
         html('<div class="v-sub-h">Cobertura mensual</div>')
         charts.plot(charts.coverage_figure(*_coverage(dataset)), "data_coverage")
@@ -138,8 +140,11 @@ def _source_details(status: dict) -> None:
                      ("Última consulta correcta", when("demand_source_last_success_at_utc")),
                      ("Actualización indicada por REData", when("demand_source_updated_at_utc")),
                      ("Último intento de consulta", when("demand_source_checked_at_utc")),
-                     ("Antigüedad del dato", f"{number(age, 1)} h · límite {number(limit)} h"
-                      if age is not None else "Sin dato")))
+                     ("Antigüedad del dato",
+                      f"{number(age, 1)} h (aviso a partir de {number(limit)} h)"
+                      if age is not None else "Sin dato"),
+                     ("Horas completadas con ESIOS",
+                      f"{(status.get('esios_fill') or {}).get('hours', 0)} h")))
     checks = [("Histórico de demanda para variables", status.get("historical_features_available")),
               ("Temperatura prevista", status.get("forecast_weather_available")),
               ("Entradas completas del modelo", status.get("model_inputs_available")),
@@ -151,7 +156,9 @@ def _source_details(status: dict) -> None:
     reason = status.get("reason")
     left, right = st.columns(2)
     with left:
-        html(card(card_header("Fuente REData", "Consultas y frescura del último dato real.",
+        html(card(card_header("Datos de demanda",
+                              "Consultas a REData y antigüedad del último dato real, contando "
+                              "las horas completadas con ESIOS.",
                               chip("Dentro del límite" if tone == "success" else "Desactualizado",
                                    tone)),
                   f'<div class="kv-list">{kv}</div>'))
@@ -191,16 +198,11 @@ def render(datasets: dict) -> None:
     dataset: Dataset = upload_fallback(datasets["demand"])
     if dataset_ready(dataset):
         _history_card(dataset)
-        state, tone = dataset_status(dataset)
-        html(card(card_header("Archivo local", f"Leído desde {dataset.source}.",
-                              chip(state, tone)),
-                  '<p class="v-foot">Los gráficos históricos usan el periodo 2024; nunca se '
-                  'presentan como valores actuales.</p>'))
-        if dataset.source == "Carga manual · solo en memoria":
+        if dataset.source == MANUAL_SOURCE:
             st.button("Retirar histórico temporal", key="discard_demand", type="tertiary",
                       icon=":material/close:", on_click=discard_manual, args=("demand",))
     if status:
         _source_details(status)
         checked = status.get("demand_source_checked_at_utc")
-        html(ornament(f"Última comprobación · {clock(checked)}" if checked
+        html(ornament(f"Última comprobación a las {clock(checked)}" if checked
                       else "Sin comprobación reciente", icon="clock"))

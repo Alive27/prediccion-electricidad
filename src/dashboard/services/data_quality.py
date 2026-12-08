@@ -11,7 +11,7 @@ from utils.paths import FILENAMES
 
 
 SCHEMAS = {"demand": ("datetime", "value"), "weather": ("time", "temperature_2m")}
-LABELS = {"demand": "REData · Demanda", "weather": "Open-Meteo · Madrid"}
+LABELS = {"demand": "Demanda de REData", "weather": "Temperatura de Madrid (Open-Meteo)"}
 
 
 @dataclass
@@ -93,12 +93,12 @@ def prepare(kind: str, raw: pd.DataFrame, source: str) -> Dataset:
     if tz is None:
         warnings.append("Zona horaria no declarada: se conserva la hora original sin desplazarla.")
     if dataset.quality["invalid_records"]:
-        warnings.append("Hay registros no válidos; se conservan en la tabla original y se "
+        warnings.append("Hay registros no válidos. Se conservan en la tabla original y se "
                         "excluyen de los gráficos y cálculos.")
     if dataset.quality["duplicate_times"]:
-        warnings.append("Hay fechas duplicadas; el análisis conjunto queda deshabilitado.")
+        warnings.append("Hay fechas duplicadas, así que el análisis conjunto queda deshabilitado.")
     if missing_slots:
-        warnings.append("Hay huecos en la serie temporal; no se han rellenado.")
+        warnings.append("Hay huecos en la serie temporal y no se han rellenado.")
     dataset.warnings = tuple(warnings)
     if dataset.frame.empty:
         dataset.errors = ("No hay fechas y valores válidos para analizar.",)

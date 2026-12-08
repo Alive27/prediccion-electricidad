@@ -81,7 +81,7 @@ def _service(status: dict) -> dict:
     """Plain-language state of the API, the model and the observed demand."""
     api_up = bool(status.get("api"))
     model = ("Modelo listo" if status.get("model_ready") else
-             "Modelo cargado · datos insuficientes" if status.get("model_loaded")
+             "Modelo cargado, faltan datos" if status.get("model_loaded")
              else "Modelo no disponible")
     latest = status.get("last_demand_utc")
     fresh = bool(status.get("demand_fresh"))
@@ -94,7 +94,7 @@ def _service(status: dict) -> dict:
         "source_tone": "success" if fresh else "warning" if latest else "error",
         "state": "Operativo" if healthy else "Degradado" if api_up else "Sin conexión",
         "state_tone": "success" if healthy else "warning" if api_up else "error",
-        "detail": f"{'API operativa' if api_up else 'API no disponible'} · {model}",
+        "detail": f"{'API operativa' if api_up else 'API no disponible'}, {model.lower()}",
     }
 
 
@@ -104,22 +104,27 @@ def _price(price: dict, estimate: dict) -> dict:
     records = estimate.get("records", [])
     if observed is not None and not price.get("stale"):
         value = number(observed / 1000, 4)
-        return {"label": "PVPC observado", "value": value,
-                "detail": "Indicador 1001 · último dato publicado",
-                "time": f"PVPC: {local_datetime(price['latest_price_utc'])}",
-                "hotspot": f"{value} €/kWh · PVPC"}
+        return {"label": "Precio oficial", "value": value,
+                "detail": "Último precio oficial publicado",
+                "time": f"Precio oficial: {local_datetime(price['latest_price_utc'])}",
+                "hotspot": f"{value} €/kWh, precio oficial"}
     if records and records[0].get("price_eur_mwh") is not None:
         first = records[0]
         value = number(first["price_eur_mwh"] / 1000, 4)
         when = first.get("timestamp_utc") or first["timestamp_local"]
+        if first.get("source") == "pvpc":
+            return {"label": "Precio oficial", "value": value,
+                    "detail": "Precio oficial de la hora actual",
+                    "time": f"Precio oficial: {local_datetime(when)}",
+                    "hotspot": f"{value} €/kWh, precio oficial"}
         return {"label": "Precio estimado", "value": value,
-                "detail": "Estimación del modelo · primera hora prevista",
-                "time": f"Modelo de precio: {local_datetime(when)}",
-                "hotspot": f"{value} €/kWh · estimado"}
+                "detail": "Estimación del modelo para la hora actual",
+                "time": f"Precio estimado: {local_datetime(when)}",
+                "hotspot": f"{value} €/kWh, estimado"}
     if price.get("stale"):
         return {"label": "PVPC desactualizado", "value": "—",
                 "detail": "El dato antiguo no se muestra como actual",
-                "time": f"PVPC observado: {local_datetime(price['last_observation_utc'])}",
+                "time": f"Último precio oficial: {local_datetime(price['last_observation_utc'])}",
                 "hotspot": "Precio no disponible"}
     return {"label": "Precio eléctrico", "value": "—", "detail": "Fuente no disponible",
             "time": "Precio: sin dato disponible", "hotspot": "Precio no disponible"}
@@ -136,14 +141,15 @@ def _peak(frame: pd.DataFrame) -> dict:
     day = ("Hoy" if stamp.date() == today else
            "Mañana" if (stamp.date() - today).days == 1 else short_date(stamp).capitalize())
     return {"value": number(row.demand_mw),
-            "detail": f"{day} a las {stamp:%H:%M} · modelo de demanda",
-            "hotspot": f"Pico {number(row.demand_mw)} MW · {stamp:%H:%M}"}
+            "detail": f"{day} a las {stamp:%H:%M}, según el modelo",
+            "hotspot": f"Pico de {number(row.demand_mw)} MW a las {stamp:%H:%M}"}
 
 
 def _title_panel(service: dict) -> str:
     now = local_stamp(pd.Timestamp.now(tz="UTC"))
-    chips = (chip(f"{service['source']} · {service['freshness']}", service["source_tone"])
-             + chip(f"{short_date(now)} · {now:%H:%M}", None, "clock"))
+    chips = (chip(f"{service['source']}, datos {service['freshness'].lower()}",
+                  service["source_tone"])
+             + chip(f"{short_date(now)}, {now:%H:%M}", None, "clock"))
     return (f'<div class="home-title glass-panel">{heading_html(TITLE, SUBTITLE, "RESUMEN")}'
             f'<div class="v-chips">{chips}</div></div>')
 
@@ -153,23 +159,23 @@ def _notices(status: dict, price: dict) -> None:
     if latest and not status.get("demand_fresh"):
         st.warning(
             f"La última observación de demanda es del {local_datetime(latest)} "
-            "(hora peninsular). La fuente o el dato pueden estar desactualizados; la ciudad "
-            "conserva el contexto real y no lo presenta como una medición actual.")
+            "(hora peninsular). La fuente puede estar retrasada, así que la ciudad muestra "
+            "ese último dato real y no lo presenta como una medición actual.")
     if status.get("source_notice"):
         st.info(status["source_notice"])
     if status and not status.get("future_forecast_available"):
         st.caption(status.get("reason") or "La previsión no está disponible con las "
                    "entradas actuales.")
     if price.get("status") == "not_configured":
-        st.caption("No se ha configurado una fuente PVPC observada; la tarjeta muestra la "
-                   "estimación del modelo de precios como dato distinto.")
+        st.caption("No hay acceso al precio oficial porque falta el token de ESIOS. La tarjeta "
+                   "muestra la estimación del modelo de precios.")
     elif price.get("stale"):
-        st.caption("PVPC observado desactualizado desde "
-                   f"{local_datetime(price.get('last_observation_utc'))}; la tarjeta "
-                   "muestra la estimación del modelo, no ese dato antiguo.")
+        st.caption("El último precio oficial publicado es del "
+                   f"{local_datetime(price.get('last_observation_utc'))}. La tarjeta "
+                   "muestra la estimación del modelo en lugar de ese dato antiguo.")
     elif price.get("status") == "unavailable":
-        st.caption(f"Fuente PVPC no disponible: {price.get('error') or 'sin detalle'}. "
-                   "La tarjeta de precio, si está disponible, corresponde al modelo.")
+        st.caption("No se ha podido consultar el precio oficial en ESIOS. Si la tarjeta de "
+                   "precio tiene valor, es una estimación del modelo.")
 
 
 def render(datasets: dict) -> None:
@@ -190,23 +196,24 @@ def render(datasets: dict) -> None:
 
     kpis = "".join([
         metric("Demanda actual", number(demand) if demand is not None else "—", "MW",
-               f"Dato real REData · {short_datetime(latest)}" if latest else "Sin observación"),
-        metric("Pico previsto · 24 h", peak["value"], "MW", peak["detail"]),
+               f"Último dato real: {short_datetime(latest)}" if latest else "Sin observación"),
+        metric("Pico previsto en 24 h", peak["value"], "MW", peak["detail"]),
         metric(price_info["label"], price_info["value"], "€/kWh", price_info["detail"]),
         metric("Estado", service["state"], "", service["detail"], service["state_tone"]),
     ])
     labels = {"Modelo": peak["hotspot"], "Precios": price_info["hotspot"],
-              "Datos": f"REData · {local_stamp(latest):%H:%M}" if latest else "REData · sin dato",
+              "Datos": (f"Último dato a las {local_stamp(latest):%H:%M}" if latest
+                        else "Sin dato reciente"),
               "Estado del sistema": service["state"]}
     with st.container(key="home-stage"):
         html(_title_panel(service))
         render_city(demand, forecast, labels)
         html(f'<div class="home-kpis glass-panel" role="group" aria-label="Indicadores">'
              f'{kpis}</div>')
-        html(f'<div class="home-hint glass-panel">{svg("move", 14)}Arrastra para girar · '
+        html(f'<div class="home-hint glass-panel">{svg("move", 14)}Arrastra para girar la ciudad y '
              'pulsa un edificio para abrir su sección</div>')
-        html('<p class="home-caption">La intensidad luminosa sigue la demanda agregada '
-             'observada y su perfil previsto; no asigna consumo individual a edificios.</p>')
+        html('<p class="home-caption">La intensidad de las luces sigue la demanda observada '
+             'y la prevista. No representa el consumo de cada edificio.</p>')
 
     # Below the stage: the remaining indicators and every notice about the data.
     with st.container(key="home-more"):
@@ -215,7 +222,7 @@ def render(datasets: dict) -> None:
         next_hour = number(frame.demand_mw.iloc[0]) if not frame.empty else "—"
         day_ahead = number(frame.demand_mw.iloc[23]) if len(frame) > 23 else "—"
         html(card(card_header("Más indicadores",
-                              f"{demand_time} · {price_info['time']} · hora peninsular."),
+                              f"{demand_time}. {price_info['time']}. Hora peninsular."),
                   grid([mini("Próxima hora", f"{next_hour} MW", "Salida del modelo de demanda"),
                         mini("Horizonte 24 h", f"{day_ahead} MW", "Estimación a 24 horas"),
                         mini("Fuente de demanda", service["source"], service["freshness"])],

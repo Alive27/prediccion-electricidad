@@ -27,7 +27,7 @@ class ApiContractTests(unittest.TestCase):
         cls.model_patch = patch.object(
             api, "MODEL_PATH", PROJECT_ROOT / "models" / "modelo_demanda_v01.joblib")
         cls.price_model_patch = patch.object(
-            api, "PRICE_MODEL_PATH", PROJECT_ROOT / "models" / "modelo_precio_v02.joblib")
+            api, "PRICE_MODEL_PATH", PROJECT_ROOT / "models" / "modelo_precios_xgboost_v06.joblib")
         cls.data_patch = patch.object(api, "DATA_DIR", PROJECT_ROOT / "data" / "raw")
         cls.model_patch.start()
         cls.price_model_patch.start()
@@ -100,7 +100,7 @@ class ApiContractTests(unittest.TestCase):
         curves = self.client.get("/curves", params={"hours": 24})
         self.assertEqual(curves.status_code, 200)
         self.assertEqual(curves.json()["curves"]["real"]["status"], "not_configured")
-        self.assertIn("ESIOS_API_TOKEN", curves.json()["curves"]["real"]["error"])
+        self.assertIn("ESIOS_TOKEN", curves.json()["curves"]["real"]["error"])
 
     def test_unloaded_model_is_reported_without_blocking_liveness(self):
         service = api.app.state.service
@@ -118,12 +118,12 @@ class ApiContractTests(unittest.TestCase):
         info = self.client.get("/prices/model")
         self.assertEqual(info.status_code, 200)
         self.assertTrue(info.json()["loaded"])
-        # A week of published prices stands in for ESIOS, so the test needs no token or network.
+        # Two weeks of published prices stand in for ESIOS: no token or network needed.
         origin = pd.Timestamp.now(tz="UTC").floor("h")
-        week = pd.Series(np.linspace(90.0, 160.0, 168),
-                         index=pd.date_range(end=origin, periods=168, freq="h"))
+        published = pd.Series(np.linspace(90.0, 160.0, 24 * 17),
+                              index=pd.date_range(end=origin, periods=24 * 17, freq="h"))
         service = api.app.state.price_service
-        with patch.object(service, "_model_history", return_value=(week, origin)):
+        with patch.object(service, "_model_history", return_value=published):
             for horizon in (6, 12, 24, 48):
                 with self.subTest(horizon=horizon):
                     response = self.client.post(
@@ -137,7 +137,7 @@ class ApiContractTests(unittest.TestCase):
     def test_price_prediction_without_published_prices_is_503(self):
         service = api.app.state.price_service
         with patch.object(service, "_model_history",
-                          side_effect=DataUnavailable("Falta ESIOS_API_TOKEN.")):
+                          side_effect=DataUnavailable("Falta ESIOS_TOKEN.")):
             response = self.client.post("/prices/predict", json={"horizon_hours": 24})
         self.assertEqual(response.status_code, 503)
 
