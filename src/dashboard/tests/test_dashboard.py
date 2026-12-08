@@ -188,7 +188,7 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(demand.call_args.args[1], {"horizon_hours": 48})
         self.assertTrue(city.called)
         markup = " ".join(item.value for item in app.markdown)
-        self.assertIn("intensidad luminosa", markup.lower())
+        self.assertIn("intensidad de las luces", markup.lower())
         # The indicators are native HTML over the city, not drawn inside the 3D frame.
         self.assertIn("home-kpis", markup)
         self.assertIn("Demanda actual", markup)
@@ -215,7 +215,7 @@ class ViewTests(unittest.TestCase):
                 self.assertIn("price-table", markup)
                 self.assertIn("Valle", markup)
                 self.assertIn("Punta", markup)
-                self.assertIn("Primera hora prevista", markup)
+                self.assertIn("Hora actual", markup)
                 self.assertIn("€/kWh", markup)
         self.assertEqual([call.args[0] for call in predict.call_args_list], [6, 12, 24, 48])
 

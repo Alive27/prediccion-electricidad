@@ -18,7 +18,8 @@ from prices import PriceService
 
 
 MODEL_PATH = Path(os.getenv("MODEL_PATH", "/models/modelo_demanda_v01.joblib"))
-PRICE_MODEL_PATH = Path(os.getenv("PRICE_MODEL_PATH", "/models/modelo_precio_v02.joblib"))
+PRICE_MODEL_PATH = Path(os.getenv(
+    "PRICE_MODEL_PATH", "/models/modelo_precios_xgboost_v06.joblib"))
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data/raw"))
 FRESHNESS_HOURS = int(os.getenv("MAX_DEMAND_AGE_HOURS", "6"))
 MAX_BRIDGE_HOURS = int(os.getenv("MAX_BRIDGE_HOURS", "48"))
@@ -50,7 +51,7 @@ async def lifespan(app: FastAPI):
         app.state.price_model_error = f"{type(error).__name__}: {error}"
         LOGGER.exception("No se pudo cargar el modelo de precios.")
     app.state.price_service = PriceService(
-        price_model, price_info, os.getenv("ESIOS_API_TOKEN", ""),
+        price_model, price_info, os.getenv("ESIOS_TOKEN", ""),
         Path(os.getenv("ESIOS_CACHE_DIR", str(DATA_DIR.parent / "cache"))))
     yield
 

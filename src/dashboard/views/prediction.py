@@ -29,32 +29,33 @@ def _error_detail(error: requests.HTTPError) -> str:
 
 
 def _when(stamp: pd.Timestamp) -> str:
-    return f"{short_date(stamp)} · {stamp:%H:%M}"
+    return f"{short_date(stamp)} a las {stamp:%H:%M}"
 
 
 def _chips(status: dict, model: dict, forecast: dict | None) -> None:
     source_ok = status.get("demand_source_status") == "connected"
-    model_type = model.get("model_type", "no disponible").replace("Regressor", "")
     if status.get("model_ready"):
-        model_chip = chip(f"Modelo listo · {model_type}")
+        model_chip = chip("Modelo de demanda listo")
     elif status.get("model_loaded"):
-        model_chip = chip(f"Modelo cargado · {model_type}", "warning")
+        model_chip = chip("Modelo cargado, faltan datos", "warning")
     else:
         model_chip = chip("Modelo no disponible", "error")
     weather_ok = status.get("forecast_weather_available")
     note = ""
     if forecast:
         simulation = forecast.get("prediction_mode") == "historical_simulation"
-        mode = ("horas de simulación histórica" if simulation
-                else "horas desde la última observación real")
-        note = (f"Generada el {local_datetime(forecast['generated_at_utc'])} · "
-                f"{forecast.get('horizon_hours')} {mode}")
+        kind = "Simulación histórica" if simulation else "Previsión"
+        note = (f"{kind} de {forecast.get('horizon_hours')} horas generada el "
+                f"{local_datetime(forecast['generated_at_utc'])}.")
+    fill = status.get("esios_fill") or {}
     html(chip_row([
         chip("REData conectada" if source_ok else "REData sin conexión",
              "success" if source_ok else "error"),
         model_chip,
-        chip("Open-Meteo · 48 h disponibles" if weather_ok else "Open-Meteo · sin previsión",
-             "success" if weather_ok else "warning"),
+        chip("Previsión meteorológica disponible" if weather_ok
+             else "Sin previsión meteorológica", "success" if weather_ok else "warning"),
+        chip(f"Últimas {fill['hours']} h completadas con ESIOS", "warning")
+        if fill.get("hours") else "",
     ], note))
 
 
@@ -111,7 +112,7 @@ def _summary(frame: pd.DataFrame) -> None:
     local, values = frame.timestamp_local, frame.demand_mw
     peak, valley = values.idxmax(), values.idxmin()
     html(grid([
-        metric("Siguiente hora", number(values.iloc[0]), "MW", _when(local.iloc[0])),
+        metric("Hora actual", number(values.iloc[0]), "MW", _when(local.iloc[0])),
         metric("Media prevista", number(round(values.mean(), -1)), "MW", f"{len(frame)} horas"),
         metric("Máximo previsto", number(values.loc[peak]), "MW", _when(local.loc[peak])),
         metric("Mínimo previsto", number(values.loc[valley]), "MW", _when(local.loc[valley])),
@@ -134,8 +135,8 @@ def _extremes_card(frame: pd.DataFrame, kind: str) -> str:
     return card(
         card_header("Horas punta y extremos diarios",
                     "Máximo, mínimo y rango calculados desde la salida del modelo."),
-        table_html([Column("Fecha", "30%"), Column("Máx. MW", "19%", True),
-                    Column("Hora", "14%", True), Column("Mín. MW", "19%", True),
+        table_html([Column("Fecha", "30%"), Column("Máximo (MW)", "19%", True),
+                    Column("Hora", "14%", True), Column("Mínimo (MW)", "19%", True),
                     Column("Hora", "18%", True)], daily, label="Extremos diarios"),
         subheading(f"Cinco horas de mayor demanda en la {kind}"), rank_bars(bars))
 
@@ -143,7 +144,7 @@ def _extremes_card(frame: pd.DataFrame, kind: str) -> str:
 def _comparison_card(frame: pd.DataFrame, previous: pd.Series | None, message: str,
                      value_label: str) -> str:
     head = card_header("Comparación con el día anterior",
-                       "Emparejamiento por fecha y hora local peninsular.")
+                       "Cada hora prevista frente a la misma hora del día anterior.")
     if previous is None:
         return card(head, f'<p class="v-empty">{message}</p>')
     several_days = frame.timestamp_local.dt.date.nunique() > 1
@@ -152,7 +153,7 @@ def _comparison_card(frame: pd.DataFrame, previous: pd.Series | None, message: s
             for stamp, value, before in zip(frame.timestamp_local, frame.demand_mw, previous)]
     return card(head, table_html(
         [Column("Hora", "22%"), Column(value_label, "26%", True),
-         Column("Día anterior · MW", "26%", True), Column("Diferencia · MW", "26%", True)],
+         Column("Día anterior (MW)", "26%", True), Column("Diferencia (MW)", "26%", True)],
         rows, max_height=372, label="Comparación con el día anterior"))
 
 
@@ -196,7 +197,7 @@ def _tracking(days: int = 7) -> None:
         html(legend(charts.tracking_keys()))
         charts.plot(charts.tracking_figure(frame), "model_tracking")
         if not metrics:
-            st.caption("La demanda real de estas horas aún no se ha publicado; el error se "
+            st.caption("La demanda real de estas horas aún no se ha publicado. El error se "
                        "calculará cuando REData la publique.")
 
 
@@ -209,10 +210,10 @@ def _details(forecast: dict, frame: pd.DataFrame, simulation: bool) -> None:
               grid([mini("Rango " + ("simulado" if simulation else "previsto"),
                          f"{number(span)} MW", "máximo menos mínimo"),
                     mini("Referencia de simulación" if simulation else "Origen real",
-                         _when(origin), "Europe/Madrid"),
+                         _when(origin), "hora peninsular"),
                     mini("Horizonte", f"{len(frame)} h", "resolución 1 hora"),
                     mini("Modelo", str(forecast.get("model", "—")).replace("Regressor", ""),
-                         "artefacto cargado en la API")],
+                         "modelo cargado en la API")],
                    4, "v-minis")))
     history = []
     try:
@@ -229,13 +230,13 @@ def _details(forecast: dict, frame: pd.DataFrame, simulation: bool) -> None:
             st.info(f"Curvas oficiales ESIOS no disponibles ({type(error).__name__}).")
         charts.official_demand_curves(official, "model_forecast_timeline", frame, history)
     charts.hourly_profile(frame, "model_hourly_profile", simulation)
-    value_label = "Demanda simulada · MW" if simulation else "Demanda prevista · MW"
+    value_label = "Demanda simulada (MW)" if simulation else "Demanda prevista (MW)"
     styled_table([Column("Día", "34%"), Column("Hora", "30%"),
                   Column(value_label, "36%", numeric=True)],
-                 [[short_date(row.timestamp_local), f"{row.timestamp_local:%H:%M %Z}",
+                 [[short_date(row.timestamp_local), f"{row.timestamp_local:%H:%M}",
                    mw(row.demand_mw)] for row in frame.itertuples()],
                  title="Simulación histórica por hora" if simulation else "Previsión por hora",
-                 subtitle="Salida horaria del modelo de demanda · MW · hora peninsular.",
+                 subtitle="Demanda de cada hora en MW, en hora peninsular.",
                  label="Previsión por hora")
 
 
@@ -251,9 +252,9 @@ def _forecast(forecast: dict, status: dict, horizon: int) -> None:
     simulation = forecast.get("prediction_mode") == "historical_simulation"
     if simulation:
         reference = local_datetime(forecast["simulation_reference_utc"])
-        st.warning(f"SIMULACIÓN HISTÓRICA: no representa las próximas {shown} horas actuales. "
-                   f"Referencia: {reference}; temperatura: "
-                   f"{forecast.get('weather_input', 'histórica')}.")
+        st.warning(f"Esto es una simulación histórica y no representa las próximas {shown} "
+                   f"horas. Parte del último dato real disponible, del {reference}, y usa "
+                   "temperaturas ya registradas.")
     _summary(frame)
     previous, message = _previous_day(frame)
     charts.forecast_chart(frame, previous, "model_forecast", simulation)
@@ -262,13 +263,13 @@ def _forecast(forecast: dict, status: dict, horizon: int) -> None:
         html(_extremes_card(frame, "simulación" if simulation else "previsión"))
     with right:
         html(_comparison_card(frame, previous, message,
-                              "Simulación · MW" if simulation else "Previsión · MW"))
+                              "Simulación (MW)" if simulation else "Previsión (MW)"))
     return frame, simulation
 
 
 def render(datasets: dict) -> None:
     header("Predicción de demanda",
-           "Previsión horaria de la demanda eléctrica peninsular · 6, 12, 24 o 48 horas",
+           "Demanda eléctrica peninsular hora a hora, de 6 a 48 horas vista",
            eyebrow="MODELO DE DEMANDA")
     try:
         status = api_client.cached_status()
@@ -280,7 +281,7 @@ def render(datasets: dict) -> None:
     except (requests.RequestException, ValueError):
         model = {}
 
-    stale = not status.get("demand_fresh")
+    stale = not status.get("future_forecast_available")
     simulation_allowed = bool(stale and status.get("historical_simulation_available"))
     page = st.container()   # the execution bar below is rendered last, over the window edge
     horizon, generate, confirmed = run_bar(
@@ -298,9 +299,10 @@ def render(datasets: dict) -> None:
         if status.get("source_notice"):
             st.warning(status["source_notice"])
         if stale:
-            st.warning(status.get("reason") or "El dato real está fuera del límite de frescura.")
-        elif not status.get("future_forecast_available"):
-            st.warning(status.get("reason") or "Faltan entradas para una previsión de 48 horas.")
+            st.warning(status.get("reason") or "Faltan datos para una previsión actual.")
+        elif status.get("bridge_hours"):
+            st.info(f"El último dato real es de hace {status['bridge_hours'] + 1} horas. "
+                    "El modelo estima esas horas antes de empezar la previsión.")
         result = _forecast(forecast, status, horizon) if forecast else None
         if not forecast:
             if stale and not simulation_allowed:

@@ -24,8 +24,9 @@ BANDS = {   # relative bands over the forecast, cheapest third to most expensive
     "llano": ("Llano", "Precio intermedio"),
     "punta": ("Punta", "Horas más caras: mejor desplazar el consumo"),
 }
-MODEL_NOTE = ("Precio horario estimado por el modelo a partir del PVPC publicado de la última "
-              "semana; empieza tras la última hora publicada por ESIOS y no es un precio oficial.")
+MODEL_NOTE = ("La previsión empieza en la hora actual. Las horas que ESIOS ya ha publicado "
+              "muestran el precio oficial y el resto son estimaciones del modelo.")
+SOURCES = {"pvpc": "Precio oficial", "model": "Estimado"}
 
 
 def _frame(records: list[dict]) -> pd.DataFrame:
@@ -34,6 +35,8 @@ def _frame(records: list[dict]) -> pd.DataFrame:
         return frame
     frame["timestamp_utc"] = pd.to_datetime(frame.timestamp_utc, utc=True, errors="coerce")
     frame["price_eur_mwh"] = pd.to_numeric(frame.price_eur_mwh, errors="coerce")
+    if "source" not in frame:
+        frame["source"] = "model"
     return frame.dropna(subset=["timestamp_utc", "price_eur_mwh"]).sort_values(
         "timestamp_utc")
 
@@ -69,14 +72,14 @@ def _summary(frame: pd.DataFrame) -> None:
     prices, local = frame.price_eur_kwh, frame.local
     high, low = prices.idxmax(), prices.idxmin()
     html(grid([
-        metric("Primera hora prevista", _kwh(prices.iloc[0]), "€/kWh",
-               f"{short_date(local.iloc[0])} · {local.iloc[0]:%H:%M} · "
-               f"{BANDS[frame.band.iloc[0]][0]}"),
+        metric("Hora actual", _kwh(prices.iloc[0]), "€/kWh",
+               f"{short_date(local.iloc[0])} a las {local.iloc[0]:%H:%M}, "
+               f"{SOURCES[frame.source.iloc[0]].lower()}"),
         metric("Media prevista", _kwh(prices.mean()), "€/kWh", f"{len(frame)} horas"),
         metric("Máximo previsto", _kwh(prices.loc[high]), "€/kWh",
-               f"{short_date(local.loc[high])} · {local.loc[high]:%H:%M}"),
+               f"{short_date(local.loc[high])} a las {local.loc[high]:%H:%M}"),
         metric("Mínimo previsto", _kwh(prices.loc[low]), "€/kWh",
-               f"{short_date(local.loc[low])} · {local.loc[low]:%H:%M}"),
+               f"{short_date(local.loc[low])} a las {local.loc[low]:%H:%M}"),
     ], 4))
 
 
@@ -89,8 +92,8 @@ def _block(frame: pd.DataFrame, cheapest: bool, hours: int) -> str:
             f'{svg("down" if cheapest else "up", 18, 2.2)}</span><div>'
             f'<div class="v-m-l">{escape(label)}</div>'
             f'<div class="v-blk-v">{start:%H:%M} – {end:%H:%M}</div>'
-            f'<div class="v-m-s">media {_kwh(window.price_eur_kwh.mean())} €/kWh · '
-            f'{escape(short_date(start))}</div></div></div>')
+            f'<div class="v-m-s">{escape(short_date(start))}, media de '
+            f'{_kwh(window.price_eur_kwh.mean())} €/kWh</div></div></div>')
 
 
 def _bands_card(frame: pd.DataFrame) -> None:
@@ -101,7 +104,7 @@ def _bands_card(frame: pd.DataFrame) -> None:
             continue
         tiles.append(
             f'<div class="v-band" style="--bc:var(--{key})"><div class="v-band-h">'
-            f'<i class="v-dot"></i><b>{label}</b><span>· {len(values)} horas</span></div>'
+            f'<i class="v-dot"></i><b>{label}</b><span>{len(values)} horas</span></div>'
             f'<div class="v-band-v">{_kwh(values.min())} – {_kwh(values.max())} '
             f'<small>€/kWh</small></div><p>{escape(hint)}</p></div>')
     hours = 3 if len(frame) >= 12 else 2
@@ -115,7 +118,8 @@ def _bands_card(frame: pd.DataFrame) -> None:
 def _chart(frame: pd.DataFrame) -> None:
     colors = charts.palette()
     charts.price_bars(frame, [colors[band] for band in frame.band], "pvpc_model_estimate",
-                      [(colors[key], label, "square") for key, (label, _) in BANDS.items()])
+                      [(colors[key], label, "square") for key, (label, _) in BANDS.items()],
+                      estimated=list(frame.source.eq("model")))
 
 
 def _hours_card(frame: pd.DataFrame) -> None:
@@ -125,7 +129,8 @@ def _hours_card(frame: pd.DataFrame) -> None:
     tables = "".join(table_html(columns, [
         [_hour_label(row.local), _kwh(row.price_eur_kwh), (BANDS[row.band][0], f"band-{row.band}")]
         for row in half.itertuples()], label="Franja de cada hora prevista") for half in halves)
-    html(card(card_header("Franja de cada hora prevista", "Hora local peninsular · Europe/Madrid."),
+    html(card(card_header("Franja de cada hora prevista",
+                          "Franja de precio de cada hora, en hora peninsular."),
               f'<div class="v-halves">{tables}</div>'))
 
 
@@ -133,27 +138,30 @@ def _details(frame: pd.DataFrame, model: dict) -> None:
     """Everything the summary above does not show: the model and each hour's level."""
     details = model.get("model", {}) if isinstance(model, dict) else {}
     loaded = model.get("loaded") if isinstance(model, dict) else None
-    model_name = details.get("model_type", "RandomForest").replace("Regressor", "")
-    html(card(card_header("Modelo de precios", "Artefacto cargado en la API y sus entradas."),
+    model_name = " ".join(str(part) for part in (details.get("name"), details.get("version"))
+                          if part) or details.get("model_type", "—")
+    html(card(card_header("Modelo de precios", "Modelo cargado en la API y datos que usa."),
               grid([mini("Modelo", model_name if loaded is not False else "No cargado"),
-                    mini("Variables", "precios recientes",
-                         "hora anterior, mismo momento del día y la semana previos, media 24 h, "
+                    mini("Variables", "PVPC de días previos",
+                         "misma hora de hace 1, 7 y 14 días, medias de 24 h y 7 días, "
                          "calendario y periodo 2.0TD"),
-                    mini("Unidad", "€/kWh", "salida del modelo en €/MWh ÷ 1000"),
-                    mini("Zona horaria", LOCAL_ZONE, "hora peninsular")], 4, "v-minis")))
+                    mini("Unidad", "€/kWh", "el modelo calcula €/MWh y se divide entre 1000"),
+                    mini("Zona horaria", "Hora peninsular", LOCAL_ZONE)], 4, "v-minis")))
     top = frame.price_eur_kwh.max() or 1
     rows = "".join(
         f'<tr><td>{WEEKDAYS[row.local.weekday()][:3]} {row.local:%d/%m}</td>'
         f'<td class="num">{row.local:%H:%M}</td><td class="num">{_kwh(row.price_eur_kwh)}</td>'
+        f'<td>{SOURCES[row.source]}</td>'
         f'<td class="level"><span class="bar" style="--band:var(--{row.band});'
         f'--w:{row.price_eur_kwh / top * 100:.1f}%"></span></td>'
         f'<td><span class="band-badge" style="--band:var(--{row.band})">'
         f'{BANDS[row.band][0]}</span></td></tr>' for row in frame.itertuples())
-    html(card(card_header("Detalle por hora", "Nivel de cada hora frente a la más cara."),
+    html(card(card_header("Detalle por hora",
+                          "Nivel de cada hora frente a la más cara y origen del precio."),
               '<div class="data-table price-table" role="region" aria-label="Detalle por hora" '
               'tabindex="0"><table><thead><tr><th>Día</th><th>Hora</th><th>€/kWh</th>'
-              f'<th class="level">Nivel</th><th>Franja</th></tr></thead><tbody>{rows}</tbody>'
-              '</table></div>'))
+              '<th>Origen</th><th class="level">Nivel</th><th>Franja</th></tr></thead>'
+              f'<tbody>{rows}</tbody></table></div>'))
 
 
 def _generate(horizon: int) -> bool:
@@ -176,7 +184,7 @@ def _generate(horizon: int) -> bool:
 
 def render(datasets: dict) -> None:
     header("Predicción de precios",
-           "Previsión horaria del precio de la electricidad · 6, 12, 24 o 48 horas",
+           "Precio de la electricidad hora a hora, de 6 a 48 horas vista",
            eyebrow="MODELO DE PRECIOS")
     page = st.container()   # the execution bar below is rendered last, over the window edge
     horizon, generate, _ = run_bar("price", default=24)
@@ -192,10 +200,14 @@ def render(datasets: dict) -> None:
         shown = int(st.session_state.get("price_forecast_horizon") or horizon)
         generated = forecast.get("generated_at_utc")
         published = forecast.get("last_observed_utc")
-        source = f" · último PVPC publicado: {local_datetime(published)}" if published else ""
-        html(note(f"{MODEL_NOTE} Generada el "
-                  f"{local_datetime(generated) if generated else 'sin fecha'} · {shown} horas"
-                  f"{source}."))
+        text = (f"Previsión de {shown} horas generada el "
+                f"{local_datetime(generated) if generated else 'sin fecha'}.")
+        if "official_hours" in forecast:
+            text += (f" {forecast['official_hours']} horas tienen ya precio oficial y "
+                     f"{forecast['estimated_hours']} son estimaciones del modelo.")
+        if published:
+            text += f" El último precio oficial publicado es el del {local_datetime(published)}."
+        html(note(text))
         generation_notice(shown, horizon, generated)
         predicted = _frame(forecast.get("records", []))
         if len(predicted) != shown:

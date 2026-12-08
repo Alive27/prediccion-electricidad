@@ -31,7 +31,7 @@ def timestamp(value: pd.Timestamp, with_zone: bool = False) -> str:
     if pd.isna(value):
         return "Sin datos"
     suffix = " %Z" if with_zone and value.tzinfo is not None else ""
-    return value.strftime("%d/%m/%Y · %H:%M" + suffix)
+    return value.strftime("%d/%m/%Y a las %H:%M" + suffix)
 
 
 def local_stamp(value: str | pd.Timestamp) -> pd.Timestamp:
@@ -43,8 +43,8 @@ def local_stamp(value: str | pd.Timestamp) -> pd.Timestamp:
 
 
 def local_datetime(value: str | pd.Timestamp) -> str:
-    """Spanish date and peninsular time, e.g. "30/10/2026 23:00" (UTC if naive)."""
-    return local_stamp(value).strftime("%d/%m/%Y %H:%M")
+    """Spanish date and peninsular time, e.g. "30/10/2026 a las 23:00" (UTC if naive)."""
+    return local_stamp(value).strftime("%d/%m/%Y a las %H:%M")
 
 
 def short_date(value: str | pd.Timestamp) -> str:

@@ -41,20 +41,27 @@ def load_model(path: Path) -> tuple[Any, dict[str, Any]]:
 
 
 def load_price_model(path: Path) -> tuple[Any, dict[str, Any]]:
-    """Load and validate the PVPC estimator (recent prices + calendar + tariff period)."""
+    """Load and validate the PVPC estimator: the V06 package {"modelo", "variables", ...}."""
     import joblib
 
     if not path.is_file():
         raise FileNotFoundError(f"No se encuentra el modelo de precios en {path}.")
-    model = joblib.load(path)
+    artifact = joblib.load(path)
+    package = artifact if isinstance(artifact, dict) else {}
+    model = package.get("modelo", artifact)
     if not callable(getattr(model, "predict", None)):
         raise TypeError("El artefacto de precios no contiene predict().")
+    if "variables" in package and list(package["variables"]) != PRICE_FEATURES:
+        raise ValueError(f"Esquema de precios incompatible: {package['variables']}")
     _validate_schema(model, PRICE_FEATURES, "precios")
     _limit_threads(model)
     return model, {
         "model_type": type(model).__name__, "artifact": path.name,
+        "name": package.get("nombre"), "version": package.get("version"),
+        "training_year": package.get("anio_entrenamiento"),
         "target": "precio", "unit": "€/MWh", "frequency": "1h",
         "features": PRICE_FEATURES,
-        "inputs": "PVPC publicado de los últimos 7 días (ESIOS) + calendario y periodo 2.0TD",
-        "timezone_convention": "Europe/Madrid; desfases por filas horarias en UTC",
+        "inputs": ("PVPC publicado de las dos últimas semanas (ESIOS), calendario y "
+                   "periodo 2.0TD"),
+        "timezone_convention": "Europe/Madrid; desfases en horas UTC",
     }

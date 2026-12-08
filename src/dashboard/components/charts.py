@@ -98,14 +98,14 @@ def _area_line(figure: go.Figure, x, y, color: str, low: float, high: float, nam
             type="vertical", start=low, stop=high,
             colorscale=[[0, _rgba(color, 0)], [1, _rgba(color, alpha)]]),
         customdata=hover, hovertemplate="%{customdata}<br>" + name
-        + " · <b>%{y:,.0f} MW</b><extra></extra>"))
+        + ": <b>%{y:,.0f} MW</b><extra></extra>"))
 
 
 def forecast_chart(frame: pd.DataFrame, previous: pd.Series | None, key: str,
                    simulation: bool = False) -> None:
     """Hourly model output with the previous day's observed demand and the peak marked."""
     colors = palette()
-    name = "Simulación · MW" if simulation else "Previsión · MW"
+    name = "Simulación (MW)" if simulation else "Previsión (MW)"
     local = frame.timestamp_local
     x = local.dt.tz_localize(None)
     values = list(frame.demand_mw) + ([] if previous is None else list(previous.dropna()))
@@ -114,12 +114,12 @@ def forecast_chart(frame: pd.DataFrame, previous: pd.Series | None, key: str,
     keys = [(colors["model"], name, "line")]
     if previous is not None and previous.notna().any():
         figure.add_trace(go.Scatter(
-            x=x, y=previous, mode="lines", name="Día anterior observado · MW",
+            x=x, y=previous, mode="lines", name="Día anterior observado (MW)",
             line=dict(color=colors["reference"], width=2, dash="5px,5px", shape="spline",
                       smoothing=.6),
-            hovertemplate="Día anterior · %{y:,.0f} MW<extra></extra>"))
-        keys.append((colors["reference"], "Día anterior observado · MW", "dash"))
-    hover = [f"{short_date(stamp)} · {stamp:%H:%M}" for stamp in local]
+            hovertemplate="Día anterior: %{y:,.0f} MW<extra></extra>"))
+        keys.append((colors["reference"], "Día anterior observado (MW)", "dash"))
+    hover = [f"{short_date(stamp)} a las {stamp:%H:%M}" for stamp in local]
     _area_line(figure, x, frame.demand_mw, colors["model"], ticks[0], ticks[-1], name, hover)
     peak = frame.demand_mw.idxmax()
     figure.add_trace(go.Scatter(
@@ -127,12 +127,12 @@ def forecast_chart(frame: pd.DataFrame, previous: pd.Series | None, key: str,
         marker=dict(size=9, color=colors["marker"], line=dict(color=colors["model"], width=2.5))))
     figure.add_annotation(
         x=x.loc[peak], y=frame.demand_mw.loc[peak], yshift=20, showarrow=False,
-        text=f"<b>Máx. {number(frame.demand_mw.loc[peak])} MW · {local.loc[peak]:%H:%M}</b>",
+        text=f"<b>Máximo: {number(frame.demand_mw.loc[peak])} MW a las {local.loc[peak]:%H:%M}</b>",
         bgcolor=colors["annotation"], bordercolor=colors["annotation"], borderpad=5,
         font=dict(color=colors["annotation_ink"], size=11.5))
     figure.update_xaxes(**_time_ticks(local, 2 if len(frame) <= 24 else 4))
     show(figure, key, "Simulación horaria" if simulation else "Previsión horaria",
-         "Salida horaria del modelo de demanda · MW · hora peninsular.", keys)
+         "Demanda prevista para cada hora, en MW y hora peninsular.", keys)
 
 
 def plot(figure: go.Figure, key: str) -> None:
@@ -145,7 +145,7 @@ def plot(figure: go.Figure, key: str) -> None:
 def tracking_keys() -> list[tuple[str, str, str]]:
     colors = palette()
     return [(colors["model"], "Previsión registrada", "dash"),
-            (colors["observed"], "Demanda real · REData", "line")]
+            (colors["observed"], "Demanda real (REData)", "line")]
 
 
 def tracking_figure(frame: pd.DataFrame) -> go.Figure:
@@ -157,12 +157,12 @@ def tracking_figure(frame: pd.DataFrame) -> go.Figure:
     ticks = nice_ticks(values.min(), values.max(), 2)
     figure = base_figure(220, ticks)
     for column, name, color, dash in (
-            ("actual_mw", "Demanda real · REData", colors["observed"], None),
+            ("actual_mw", "Demanda real (REData)", colors["observed"], None),
             ("predicted_mw", "Previsión registrada", colors["model"], "4px,4px")):
         figure.add_trace(go.Scatter(
             x=x, y=frame[column], mode="lines", name=name, connectgaps=False,
             line=dict(color=color, width=1.8, dash=dash, shape="spline", smoothing=.5),
-            hovertemplate=name + " · %{y:,.0f} MW<extra></extra>"))
+            hovertemplate=name + ": %{y:,.0f} MW<extra></extra>"))
     marks = local.loc[local.dt.minute.eq(0) & local.dt.hour.isin([0, 12])]
     figure.update_xaxes(
         tickvals=marks.dt.tz_localize(None),
@@ -172,24 +172,30 @@ def tracking_figure(frame: pd.DataFrame) -> go.Figure:
 
 
 def price_bars(frame: pd.DataFrame, colors: list[str], key: str,
-               keys: list[tuple[str, str, str]]) -> None:
-    """Hourly price estimate in €/kWh as rounded bars coloured by price band."""
+               keys: list[tuple[str, str, str]], estimated: list[bool] | None = None) -> None:
+    """Hourly price in €/kWh as bars coloured by band; estimated hours are hatched."""
+    estimated = estimated if estimated is not None else [True] * len(frame)
     local = frame.local
     top = max(frame.price_eur_kwh.max(), 0.01)
     ticks = nice_ticks(0, top, 4)
     figure = base_figure(280, ticks, y_format=",.2f")
     labels = local.dt.strftime("%d/%m %H:%M")
     figure.add_trace(go.Bar(
-        x=labels, y=frame.price_eur_kwh, marker=dict(color=colors, cornerradius=5),
-        customdata=[f"{short_date(stamp)} · {stamp:%H:%M}" for stamp in local],
-        hovertemplate="%{customdata}<br>Precio estimado · <b>%{y:,.4f} €/kWh</b>"
-                      "<extra></extra>"))
+        x=labels, y=frame.price_eur_kwh,
+        marker=dict(color=colors, cornerradius=5,
+                    pattern=dict(shape=["/" if flag else "" for flag in estimated],
+                                 fillmode="overlay", fgopacity=.45, size=6)),
+        customdata=[f"{short_date(stamp)} a las {stamp:%H:%M}, "
+                    f"{'estimado' if flag else 'precio oficial'}"
+                    for stamp, flag in zip(local, estimated)],
+        hovertemplate="%{customdata}<br><b>%{y:,.4f} €/kWh</b><extra></extra>"))
     every = 2 if len(frame) <= 24 else 4
     figure.update_layout(bargap=.36, hovermode="closest")
     figure.update_xaxes(type="category", tickvals=list(labels.iloc[::every]),
                         ticktext=list(local.iloc[::every].dt.strftime("%H:%M")))
     show(figure, key, "Precio por horas",
-         "Salida horaria del modelo de precios · €/kWh · hora peninsular.", keys)
+         "Las barras lisas son precio oficial publicado y las rayadas, estimaciones del "
+         "modelo. En €/kWh y hora peninsular.", keys)
 
 
 def recent_line(frame: pd.DataFrame, key: str, title: str, subtitle: str) -> None:
@@ -199,7 +205,7 @@ def recent_line(frame: pd.DataFrame, key: str, title: str, subtitle: str) -> Non
     x = local.dt.tz_localize(None)
     ticks = nice_ticks(frame.demand_mw.min(), frame.demand_mw.max(), 2)
     figure = base_figure(360, ticks)   # fills the card beside the 8-row table
-    hover = [f"{short_date(stamp)} · {stamp:%H:%M}" for stamp in local]
+    hover = [f"{short_date(stamp)} a las {stamp:%H:%M}" for stamp in local]
     _area_line(figure, x, frame.demand_mw, colors["observed"], ticks[0], ticks[-1],
                "Demanda real", hover, alpha=.1, width=2)
     figure.add_trace(go.Scatter(
@@ -231,11 +237,11 @@ def hourly_profile(frame: pd.DataFrame, key: str, simulation: bool = False) -> N
     figure.add_trace(go.Bar(
         x=[f"{hour:02d}:00" for hour in profile.index], y=profile.values,
         marker=dict(color=_rgba(palette()["model"], .85), cornerradius=4),
-        hovertemplate="Hora local %{x}<br>Demanda media · %{y:,.0f} MW<extra></extra>"))
+        hovertemplate="A las %{x}<br>Demanda media: %{y:,.0f} MW<extra></extra>"))
     figure.update_layout(bargap=.3, hovermode="closest")
     figure.update_xaxes(type="category", tickvals=[f"{hour:02d}:00" for hour in range(0, 24, 3)])
     show(figure, key, "Perfil horario " + ("simulado" if simulation else "previsto"),
-         "Demanda media de cada hora del día en el horizonte generado · MW.")
+         "Demanda media de cada hora del día en la previsión generada, en MW.")
 
 
 def official_demand_curves(payload: dict, key: str, prediction: pd.DataFrame | None = None,
@@ -253,7 +259,7 @@ def official_demand_curves(payload: dict, key: str, prediction: pd.DataFrame | N
         traces.append((_curve(source.get("records", []), origin if key_name == "real" else None),
                        label, color, dash, source))
     if traces[0][0].empty and fallback_records:
-        traces[0] = (_curve(fallback_records, origin), "Demanda real · REData",
+        traces[0] = (_curve(fallback_records, origin), "Demanda real (REData)",
                      colors["observed"], None, {"data_origin": "REData"})
     keys = []
     for frame, label, color, dash, source in traces:
@@ -265,8 +271,8 @@ def official_demand_curves(payload: dict, key: str, prediction: pd.DataFrame | N
         figure.add_trace(go.Scattergl(
             x=local.dt.tz_localize(None), y=frame.demand_mw, mode="lines", name=label,
             line=dict(color=color, width=2, dash=dash),
-            hovertemplate=label + " · %{y:,.0f} MW<br>Origen: "
-            + str(source.get("data_origin", "sin metadatos")) + f" · resolución {cadence}"
+            hovertemplate=label + ": %{y:,.0f} MW<br>Origen: "
+            + str(source.get("data_origin", "sin metadatos")) + f", resolución de {cadence}"
             + "<extra></extra>"))
         keys.append((color, label, "dash" if dash else "line"))
     if prediction is not None and not prediction.empty:
@@ -274,7 +280,7 @@ def official_demand_curves(payload: dict, key: str, prediction: pd.DataFrame | N
         figure.add_trace(go.Scattergl(
             x=local.dt.tz_localize(None), y=prediction.demand_mw, mode="lines",
             name="Predicción del modelo", line=dict(color=colors["model"], width=2.5),
-            hovertemplate="Predicción del modelo · %{y:,.0f} MW<extra></extra>"))
+            hovertemplate="Predicción del modelo: %{y:,.0f} MW<extra></extra>"))
         keys.append((colors["model"], "Predicción del modelo", "line"))
     if not figure.data:
         st.info("ESIOS no ha devuelto puntos para el intervalo seleccionado.")
@@ -285,7 +291,8 @@ def official_demand_curves(payload: dict, key: str, prediction: pd.DataFrame | N
                                          bgcolor="rgba(148,163,184,.06)"))
     figure.update_yaxes(fixedrange=False)
     show(figure, key, "Contexto: demanda real y previsión oficial",
-         "Última semana de REE (ESIOS) junto a la salida del modelo · MW · hora peninsular.",
+         "Demanda real y prevista por REE (ESIOS) en la última semana, junto a la previsión "
+         "del modelo. En MW y hora peninsular.",
          keys, reset=True)
 
 

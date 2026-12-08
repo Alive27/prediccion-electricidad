@@ -39,20 +39,20 @@ def render_timeline(history_records: list[dict], forecast: dict,
         figure.add_trace(go.Scatter(
             x=local.dt.tz_localize(None), y=observed.demand_mw, mode="lines",
             name="Demanda observada", line={"color": colors["observed"], "width": 2},
-            hovertemplate="Demanda real · <b>%{y:,.0f} MW</b><extra></extra>"))
+            hovertemplate="Demanda real: <b>%{y:,.0f} MW</b><extra></extra>"))
         keys.append((colors["observed"], "Demanda observada", "line"))
     local = predictions.timestamp_utc.dt.tz_convert(LOCAL_ZONE)
     figure.add_trace(go.Scatter(
         x=local.dt.tz_localize(None), y=predictions.demand_mw, mode="lines",
         name="Simulación histórica", line={"color": colors["model"], "width": 2.5},
-        hovertemplate="Demanda simulada · <b>%{y:,.0f} MW</b><extra></extra>"))
+        hovertemplate="Demanda simulada: <b>%{y:,.0f} MW</b><extra></extra>"))
     keys.append((colors["model"], "Simulación histórica", "line"))
     origin_axis = origin.tz_convert(LOCAL_ZONE).tz_localize(None)
     figure.add_vline(x=origin_axis, line_dash="dot", line_color=colors["reference"],
                      line_width=1.2)
     figure.update_xaxes(tickformat="%d/%m<br>%H:%M")
     show(figure, key, "Contexto de la simulación",
-         "Demanda observada hasta la referencia y salida simulada después · MW.", keys)
+         "Demanda observada hasta la referencia y simulación a partir de ella, en MW.", keys)
 
 
 def is_current(forecast: dict, latest_observation_utc: str | None = None) -> bool:
