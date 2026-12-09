@@ -2,9 +2,11 @@
 readiness checks and the recursive hourly forecast of the trained model.
 
 Source data is cached in memory for five minutes. Every response states where its data
-comes from. REData is the main source; when it is late, the hours it has not published yet
-are taken from the ESIOS real-demand curve, scaled to REData by hour of day. If the latest
-observation is still behind the current hour, the model bridges the gap (MAX_BRIDGE_HOURS).
+comes from. The demand and temperature history is read from the database (Supabase) when it
+answers, and from the versioned Parquet files otherwise. REData is the main live source;
+when it is late, the hours it has not published yet are taken from the ESIOS real-demand
+curve, scaled to REData by hour of day. If the latest observation is still behind the current
+hour, the model bridges the gap (MAX_BRIDGE_HOURS).
 """
 
 from datetime import datetime, timedelta
@@ -12,6 +14,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import threading
 
 import numpy as np
 import pandas as pd
@@ -23,6 +26,7 @@ from common import (DEMAND_COLUMNS, LOCAL_ZONE, UTC, WEATHER_COLUMNS, DataUnavai
 from esios import EsiosCurves
 from evaluation import evaluate
 from features import HISTORY_HOURS, prepare_features
+from history_store import HistoryStore
 
 
 LOGGER = logging.getLogger(__name__)
@@ -37,10 +41,19 @@ WEATHER_KEEP_DAYS = 10
 # An ESIOS hour needs at least 10 of its 12 five-minute points to count as complete.
 ESIOS_POINTS_PER_HOUR = 10
 CALIBRATION_MIN_HOURS = 48
+PARQUET_FILES = {"demand": "redata_demanda_2024.parquet",
+                 "weather": "openmeteo_madrid_2024.parquet"}
 
 
 def _is_recent(timestamp, ttl: timedelta) -> bool:
     return timestamp is not None and datetime.now(UTC) - timestamp < ttl
+
+
+def _local_year(frame: pd.DataFrame, year: int) -> pd.DataFrame:
+    """Rows of one calendar year in peninsular time (the period of the 2024 Parquet)."""
+    if frame.empty:
+        return frame
+    return frame.loc[frame.timestamp_utc.dt.tz_convert(LOCAL_ZONE).dt.year == year]
 
 
 def _hourly_temperatures(payload, source: str) -> pd.DataFrame:
@@ -55,10 +68,13 @@ def _hourly_temperatures(payload, source: str) -> pd.DataFrame:
 
 class DemandService:
     def __init__(self, model, model_info, data_dir: Path, freshness_hours: int = 6,
-                 max_bridge_hours: int = 48):
+                 max_bridge_hours: int = 48, history_store: HistoryStore | None = None):
         self.model = model
         self.model_info = model_info
         self.data_dir = data_dir
+        # History: database first, Parquet as backup. Records which one answered last.
+        self.history_store = history_store or HistoryStore(None)
+        self.history_sources = {"demand": "pending", "weather": "pending"}
         # Data older than freshness_hours only triggers a notice; beyond max_bridge_hours a
         # current forecast is no longer offered (only the historical simulation).
         self.freshness_hours = freshness_hours
@@ -71,7 +87,7 @@ class DemandService:
         self.live_cache_path = Path(live_cache) if live_cache else None
 
         # Source state reported by /ready and shown in the dashboard.
-        self.demand_source = "Histórico local de 2024"
+        self.demand_source = "Histórico"
         self.demand_source_status = "pending"
         self.demand_source_error = None
         self.demand_source_checked_at = None
@@ -100,10 +116,36 @@ class DemandService:
         self.esios.invalidate()
 
     def local_demand(self) -> pd.DataFrame:
-        return read_local(self.data_dir / "redata_demanda_2024.parquet", "demand")
+        """Demand history: the database when it answers, else the versioned Parquet."""
+        return self._history("demand", self.history_store.demand)
 
     def local_weather(self) -> pd.DataFrame:
-        return read_local(self.data_dir / "openmeteo_madrid_2024.parquet", "weather")
+        """Temperature history: the database when it answers, else the versioned Parquet."""
+        return self._history("weather", self.history_store.weather)
+
+    def _history(self, kind: str, read_database) -> pd.DataFrame:
+        frame = read_database() if self.history_store.available else pd.DataFrame()
+        if not frame.empty:
+            self.history_sources[kind] = "database"
+            return frame
+        self.history_sources[kind] = "parquet"
+        return read_local(self.data_dir / PARQUET_FILES[kind], kind)
+
+    def history_source(self) -> dict:
+        """Where the history comes from, for /ready and the dashboard."""
+        sources = set(self.history_sources.values())
+        if sources == {"database"}:
+            label = "Base de datos (Supabase)"
+        elif "database" in sources:
+            label = "Base de datos y archivos Parquet"
+        elif self.history_store.configured:
+            label = "Archivos Parquet (la base de datos no responde)"
+        else:
+            label = "Archivos Parquet"
+        return {"history_source": label,
+                "history_from_database": sources == {"database"},
+                "history_database_configured": self.history_store.configured,
+                "history_database_error": self.history_store.last_error}
 
     def esios_curves(self, hours: int = 168) -> dict:
         return self.esios.curves(hours)
@@ -139,8 +181,8 @@ class DemandService:
             self.demand_source_error = http_error_detail(error)
             LOGGER.warning("No se pudo consultar REData (%s): %s",
                            type(error).__name__, self.demand_source_error)
-            self.demand_source = ("REData en caché + histórico local 2024" if not previous.empty
-                                  else "Histórico local de 2024")
+            self.demand_source = ("REData en caché e histórico" if not previous.empty
+                                  else "Histórico")
             result = clean_demand(pd.concat([local, previous], ignore_index=True), checked_at)
         else:
             self.demand_source_status = "connected"
@@ -150,10 +192,17 @@ class DemandService:
             result = clean_demand(pd.concat([local, previous, live], ignore_index=True),
                                   checked_at)
             self._persist_live_cache(result)
+            self._save_to_database(live)
         self._redata_cache = result
         self._demand_cache = self._complete_with_esios(result, checked_at)
         self._demand_cached_at = checked_at
         return self._demand_cache.copy()
+
+    def _save_to_database(self, observed: pd.DataFrame) -> None:
+        """Keep the REData hours in the database too, in the background (never blocks)."""
+        if self.history_store.available and not observed.empty:
+            threading.Thread(target=self.history_store.save_demand, args=(observed.copy(),),
+                             name="history-save", daemon=True).start()
 
     def _complete_with_esios(self, redata: pd.DataFrame, checked_at) -> pd.DataFrame:
         """Append the complete hours REData has not published yet, from ESIOS indicator 1293.
@@ -448,6 +497,7 @@ class DemandService:
             "future_forecast_available": ready, "reason": reason,
             "historical_simulation_available": bool(history_ready),
             "source_notice": self._source_notice(),
+            **self.history_source(),
         }
 
     @staticmethod
@@ -573,6 +623,8 @@ class DemandService:
 
     def evaluation(self) -> dict:
         if not _is_recent(self._evaluation_at, EVALUATION_CACHE_TTL):
-            self._evaluation = evaluate(self.model, self.local_demand(), self.local_weather())
+            # The documented backtest is on 2024, also when the database holds more years.
+            self._evaluation = evaluate(self.model, _local_year(self.local_demand(), 2024),
+                                        _local_year(self.local_weather(), 2024))
             self._evaluation_at = datetime.now(UTC)
         return self._evaluation

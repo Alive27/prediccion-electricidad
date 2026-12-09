@@ -43,7 +43,8 @@ def _training_frame(demand: pd.DataFrame, weather: pd.DataFrame) -> pd.DataFrame
 def evaluate(model, demand: pd.DataFrame, weather: pd.DataFrame) -> dict:
     """One-step metrics on the last 20 % of 2024 and recursive metrics per horizon."""
     if demand.empty or weather.empty:
-        raise DataUnavailable("La evaluación requiere los dos Parquet históricos locales.")
+        raise DataUnavailable(
+            "La evaluación requiere el histórico de demanda y temperatura de 2024.")
     joined = _training_frame(demand, weather)
     split = int(len(joined) * TRAIN_FRACTION)
     test = joined.iloc[split:]

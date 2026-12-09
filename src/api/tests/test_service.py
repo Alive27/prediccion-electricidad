@@ -397,7 +397,7 @@ class DemandServiceTests(unittest.TestCase):
         health = service.health()
         self.assertEqual(len(demand), 2)
         self.assertEqual(service.demand_source_status, "unavailable")
-        self.assertEqual(service.demand_source, "Histórico local de 2024")
+        self.assertEqual(service.demand_source, "Histórico")
         self.assertFalse(health["demand_fresh"])
         self.assertFalse(health["future_forecast_available"])
         self.assertIsNone(health["demand_delta_mw"])
