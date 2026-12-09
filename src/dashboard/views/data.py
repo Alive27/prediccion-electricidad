@@ -66,9 +66,12 @@ def _flow_card(status: dict | None) -> None:
     database = (("Conectada", "success") if tracking.get("available") else
                 ("Sin conexión", "error") if tracking.get("configured") else
                 ("No configurada", "pending"))
+    history = (status or {}).get("history_source")
+    reading = (f" El histórico se lee ahora de: {history}." if history else "")
     row = (f'<div class="v-dbrow">{icon_tile(*TILES["Supabase"], "sm")}<div class="v-grow">'
-           '<b>Base de datos Supabase (PostgreSQL)</b><p>Guarda las previsiones actuales para '
-           'el seguimiento del modelo. Las simulaciones no se guardan.</p></div>'
+           '<b>Base de datos Supabase (PostgreSQL)</b><p>Guarda el histórico de demanda y '
+           'temperatura y las previsiones para el seguimiento del modelo. Si no responde, la '
+           f'aplicación usa los archivos Parquet del repositorio.{escape(reading)}</p></div>'
            f'{_state(*database)}</div>')
     html(card(card_header("Flujo de datos",
                           "Estado real de cada fuente y servicio que alimenta el dashboard."),
@@ -144,7 +147,8 @@ def _source_details(status: dict) -> None:
                       f"{number(age, 1)} h (aviso a partir de {number(limit)} h)"
                       if age is not None else "Sin dato"),
                      ("Horas completadas con ESIOS",
-                      f"{(status.get('esios_fill') or {}).get('hours', 0)} h")))
+                      f"{(status.get('esios_fill') or {}).get('hours', 0)} h"),
+                     ("Origen del histórico", status.get("history_source") or "Sin dato")))
     checks = [("Histórico de demanda para variables", status.get("historical_features_available")),
               ("Temperatura prevista", status.get("forecast_weather_available")),
               ("Entradas completas del modelo", status.get("model_inputs_available")),

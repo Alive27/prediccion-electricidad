@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from artifacts import load_model, load_price_model
 from common import DataUnavailable, ModelUnavailable
 from demand import DemandService
+from history_store import HistoryStore
 from prediction_store import PredictionStore
 from prices import PriceService
 
@@ -30,13 +31,15 @@ Horizon = Literal[6, 12, 24, 48]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.prediction_store = PredictionStore(os.getenv("DATABASE_URL"))
+    # Demand and temperature history from the database, with the Parquet files as backup.
+    history = HistoryStore(os.getenv("DATABASE_URL"))
     # The official curves stay available even if the demand artifact fails to load.
-    app.state.curve_service = DemandService(None, {}, DATA_DIR)
+    app.state.curve_service = DemandService(None, {}, DATA_DIR, history_store=history)
     app.state.service = None
     try:
         model, model_info = load_model(MODEL_PATH)
         app.state.service = DemandService(model, model_info, DATA_DIR, FRESHNESS_HOURS,
-                                          MAX_BRIDGE_HOURS)
+                                          MAX_BRIDGE_HOURS, history)
         app.state.curve_service = app.state.service
     except Exception as error:
         app.state.model_error = f"No se pudo cargar el modelo ({type(error).__name__}): {error}"

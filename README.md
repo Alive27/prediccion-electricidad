@@ -160,18 +160,20 @@ docker compose up --build
 | `features.py` | Contrato de variables de los dos modelos y construcción de la fila de entrada. |
 | `artifacts.py` | Carga y validación de los artefactos `.joblib`. |
 | `prediction_store.py` | Registro de previsiones en la tabla `predictions` (Supabase). |
+| `history_store.py` | Lectura del histórico de demanda y temperatura desde Supabase (con los Parquet como respaldo) y guardado de la demanda real que llega de REData. |
 | `common.py` | Errores, utilidades de fechas, peticiones HTTP y limpieza de series. |
 
 ### Base de datos (Supabase)
 
-El esquema de `schema_bbdd.sql` está creado en PostgreSQL (Supabase) y tiene dos usos:
+El esquema de `schema_bbdd.sql` está creado en PostgreSQL (Supabase) y tiene tres usos:
 
-*   **Histórico:** `load_to_db.py` carga los Parquet de `data/raw/` en `electricity_demand`, `weather_data` y `demanda_clima_historico`.
+*   **Histórico para el modelo:** `load_to_db.py` carga el histórico en `electricity_demand`, `weather_data` y `demanda_clima_historico` (2023 a 2025). La API lee de `electricity_demand` y `weather_data` la demanda y la temperatura históricas que usa para las previsiones, la simulación histórica y la evaluación. La evaluación retrospectiva se limita a 2024, el periodo de los Parquet, para que sus métricas no cambien según la fuente.
+*   **Demanda real reciente:** cada consulta correcta a REData guarda sus horas en `electricity_demand` (solo la demanda; el precio no se toca), así que la base de datos acumula también los datos recientes.
 *   **Seguimiento del modelo:** cada previsión **actual** de demanda generada por la API se guarda en la tabla `predictions` (`predicted_demand`), y `actual_demand` se completa cuando REData publica la demanda real de esa hora. La página *Modelo* del dashboard muestra previsto frente a real y el error medio. Las simulaciones históricas no se registran.
 
 La conexión se configura con `DATABASE_URL` en el `.env` (cadena del *Session pooler* de Supabase, ver `.env.example`); nunca se versiona. Es opcional: sin ella la API y el dashboard funcionan igual y el registro aparece como no configurado.
 
-> **Mejora futura:** la API y el dashboard leen el histórico de los Parquet versionados y de las fuentes en directo, no de Supabase, y la tabla `features_ml` del esquema no se rellena. Leer el histórico desde la base de datos exige primero completar la carga (`load_to_db.py` con los mismos ficheros y periodos que los datos versionados) y añadir a la API una capa de lectura con los Parquet como respaldo, para que la base de datos siga siendo opcional. En esta versión Supabase se usa para el registro y seguimiento de las previsiones.
+> **Respaldo:** si `DATABASE_URL` no está configurada o la base de datos no responde (por ejemplo, un proyecto gratuito de Supabase pausado por inactividad), la API usa los Parquet de `data/raw/` como antes y las previsiones siguen funcionando. Tras un fallo no se reintenta durante 5 minutos, para no ralentizar cada petición, y el histórico leído se reutiliza 30 minutos. La página Datos indica en cada momento de dónde sale el histórico. La tabla `features_ml` no se usa: la API calcula las variables del modelo en cada previsión.
 
 ESIOS requiere `ESIOS_TOKEN`. El indicador 1001 es PVPC (término de energía de la tarifa regulada); no debe confundirse con el indicador 600, que es el mercado diario SPOT. El modelo de precio V06 usa precios PVPC de días anteriores, calendario y periodo tarifario; no incorpora variables de oferta o demanda futuras (renovables, gas, demanda prevista), así que sus estimaciones son orientativas y nunca sustituyen al PVPC oficial publicado.
 
