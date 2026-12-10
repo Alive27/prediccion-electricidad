@@ -82,14 +82,20 @@ class EsiosCurves:
                             "last_success_at_utc": None}
                       for key in ESIOS_SERIES}
         self._fetched_at = None
+        self._fetched_hours = 0
 
     def invalidate(self) -> None:
         self._fetched_at = None
 
     def curves(self, hours: int = 168) -> dict:
-        """Both series for the last `hours`, with honest per-series source metadata."""
+        """Both series for the last `hours`, with honest per-series source metadata.
+
+        A recent download is reused only if it covers the window asked for; a longer
+        window triggers a new download.
+        """
         now = datetime.now(UTC)
-        if self._fetched_at is not None and now - self._fetched_at < REFRESH_EVERY:
+        if (self._fetched_at is not None and now - self._fetched_at < REFRESH_EVERY
+                and hours <= self._fetched_hours):
             return self._serialize(hours)
         if not self.token:
             for key in ESIOS_SERIES:
@@ -124,6 +130,7 @@ class EsiosCurves:
                                type(error).__name__, meta["error"])
                 self._read_cache(key)
         self._fetched_at = now
+        self._fetched_hours = hours
         return self._serialize(hours)
 
     def _cache_path(self, key: str) -> Path:

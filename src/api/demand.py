@@ -12,6 +12,7 @@ hour, the model bridges the gap (MAX_BRIDGE_HOURS).
 from datetime import datetime, timedelta
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import threading
@@ -41,6 +42,7 @@ WEATHER_KEEP_DAYS = 10
 # An ESIOS hour needs at least 10 of its 12 five-minute points to count as complete.
 ESIOS_POINTS_PER_HOUR = 10
 CALIBRATION_MIN_HOURS = 48
+ESIOS_MAX_HOURS = 30 * 24  # the longest ESIOS window asked for, one month
 PARQUET_FILES = {"demand": "redata_demanda_2024.parquet",
                  "weather": "openmeteo_madrid_2024.parquet"}
 
@@ -210,13 +212,19 @@ class DemandService:
         ESIOS counts more demand than REData around midday (up to ~12 %), so each ESIOS hour
         is divided by the median ESIOS/REData ratio of its local hour over the hours both
         sources share. Without 48 shared hours nothing is appended.
+
+        ESIOS is asked from one week before the last REData hour, so the calibration always
+        has a week of shared hours, however late REData is (up to ESIOS_MAX_HOURS).
         """
         self.esios_fill = None
         if redata.empty:
             return redata
+        gap = pd.Timestamp(checked_at) - redata.timestamp_utc.max()
+        hours = min(HISTORY_HOURS + max(0, math.ceil(gap / pd.Timedelta(hours=1))),
+                    ESIOS_MAX_HOURS)
         try:
             records = pd.DataFrame(
-                self.esios_curves(HISTORY_HOURS)["curves"]["real"].get("records", []))
+                self.esios_curves(hours)["curves"]["real"].get("records", []))
         except Exception as error:
             LOGGER.warning("No se pudo leer la demanda real de ESIOS (%s).", type(error).__name__)
             return redata
