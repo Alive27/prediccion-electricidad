@@ -336,6 +336,43 @@ class DemandServiceTests(unittest.TestCase):
         self.assertEqual(result["last_success_at_utc"],
                          (now - pd.Timedelta(hours=1)).isoformat())
 
+    def test_esios_fills_a_long_redata_delay_with_a_week_of_calibration(self):
+        # REData stopped 133 h ago: the last 168 h alone would share only 35 h with ESIOS.
+        service = self.make_service()
+        now = pd.Timestamp.now(tz="UTC").floor("h")
+        last = now - pd.Timedelta(hours=133)
+        redata = pd.DataFrame({"timestamp_utc": pd.date_range(end=last, periods=14 * 24,
+                                                              freq="h"),
+                               "value": 30_000.0})
+        asked = []
+
+        def esios_curves(hours):
+            asked.append(hours)
+            stamps = pd.date_range(now - pd.Timedelta(hours=hours), now, freq="5min")
+            return {"curves": {"real": {"records": [
+                {"timestamp_utc": stamp.isoformat(), "demand_mw": 31_500.0}
+                for stamp in stamps]}}}
+
+        service.esios_curves = esios_curves
+        filled = service._complete_with_esios(redata, now)
+        self.assertEqual(asked, [168 + 133])
+        self.assertGreaterEqual(service.esios_fill["calibration_hours"], 168)
+        self.assertEqual(service.esios_fill["hours"], 132)
+        self.assertEqual(filled.timestamp_utc.max(), now - pd.Timedelta(hours=1))
+        self.assertTrue(np.allclose(filled.value, 30_000.0))
+
+    def test_esios_downloads_again_when_a_longer_window_is_asked(self):
+        service = self.make_service()
+        service.esios.token = "token"
+        response = Mock()
+        response.json.return_value = {"indicator": {}}
+        with patch.object(service.esios.session, "get", return_value=response) as get:
+            service.esios.curves(168)
+            service.esios.curves(24)
+            calls = get.call_count
+            service.esios.curves(301)
+        self.assertEqual(get.call_count, 2 * calls)
+
     def test_source_comparison_uses_exact_utc_timestamps(self):
         service = self.make_service()
         stamp = pd.Timestamp.now(tz="UTC").floor("h")
